@@ -77,7 +77,7 @@ object Classifier {
                 // Paying a card from net banking ("IB BILLPAY DR-HDFC94-500000XXXXXX4321"): the card's bill.
                 // A family member's add-on card on the owner's statement: on the card's bill, but not the owner's own spend.
                 chitPayees.any { it in narration.uppercase() || it in upper } -> txn(Kind.SPEND, PayeeType.MERCHANT, Ledger.SAVED_FOR_ME)
-                StatementText.ADDON_MARK in narration -> txn(Kind.SPEND, PayeeType.MERCHANT, ADDON_CARD)
+                StatementText.ADDON_MARK.uppercase() in narration -> txn(Kind.SPEND, PayeeType.MERCHANT, ADDON_CARD)
                 cardBillNarration.containsMatchIn(narration) -> txn(Kind.TRANSFER, category = "Card bill")
                 // GST on a remittance or transfer, SMS alert fees, IMPS charges: the bank's own charges.
                 bankCharge.containsMatchIn(narration) -> txn(Kind.SPEND, PayeeType.MERCHANT, BANK_CHARGES)

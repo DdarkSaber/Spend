@@ -103,5 +103,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("stmtfrom", System.getProperty("stmtfrom") ?: "")
     systemProperty("dump", System.getProperty("dump") ?: "")
     systemProperty("filing", System.getProperty("filing") ?: "")
+    systemProperty("track", System.getProperty("track") ?: "")
+    systemProperty("archive", System.getProperty("archive") ?: "")
     testLogging { showStandardStreams = true }
 }
