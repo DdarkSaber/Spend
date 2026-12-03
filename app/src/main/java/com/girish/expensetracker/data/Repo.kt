@@ -996,7 +996,8 @@ class Repo(val store: Store) {
     /**
      * A filing file (first line "# spend filing"): many past payments filed at once, as if tapped one by one.
      * Lines: "row|<id>|<category>" (id: an alert's id, or minus a statement row's id), "rule|<payee>|PERSON or
-     * MERCHANT|<category>", "split|<id>|<name>|<rupees>|<label>" (others' shares; repeat for more), "notspend|<id>".
+     * MERCHANT|<category>", "split|<id>|<name>|<rupees>|<label>[|settled]" (others' shares; repeat for more), "notspend|<id>",
+     * "trip|<name>|<from>|<to>" (ISO dates), "tag|<id>|<tag>".
      */
     fun applyFiling(text: String): String {
         var rows = 0; var rules = 0; var splits = 0; var skipped = 0
@@ -1015,9 +1016,16 @@ class Repo(val store: Store) {
                 f[0] == "split" && id != null && f.size >= 4 -> {
                     val paise = f[3].replace(",", "").toBigDecimalOrNull()?.movePointRight(2)?.toLong()
                     if (paise == null || paise <= 0) skipped++
-                    else shares.getOrPut(if (id < 0) "stmt:${-id}" else "sms:$id") { mutableListOf() } += SplitShare(f[2], paise, f.getOrNull(4)?.ifEmpty { null })
+                    else shares.getOrPut(if (id < 0) "stmt:${-id}" else "sms:$id") { mutableListOf() } +=
+                        SplitShare(f[2], paise, f.getOrNull(4)?.ifEmpty { null }, settled = f.getOrNull(5) == "settled")
                 }
                 f[0] == "notspend" && id != null -> { markNotSpend(id); rows++ }
+                f[0] == "tag" && id != null && f.size >= 3 -> { store.setTag(if (id < 0) "stmt:${-id}" else "sms:$id", f[2]); rows++ }
+                f[0] == "trip" && f.size >= 4 -> {
+                    val from = runCatching { LocalDate.parse(f[2]) }.getOrNull()
+                    val to = runCatching { LocalDate.parse(f[3]) }.getOrNull()
+                    if (from == null || to == null || store.trips().any { it.name == f[1] }) skipped++ else { store.addTrip(f[1], from, to); rows++ }
+                }
                 else -> skipped++
             }
         }

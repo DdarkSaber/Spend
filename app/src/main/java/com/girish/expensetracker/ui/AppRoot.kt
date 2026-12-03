@@ -62,7 +62,7 @@ val NOT_MINE = setOf("Investment", "Family", "Add-on card") + com.girish.expense
 
 val CATEGORIES = listOf(
     "Food", "Groceries", "Fuel", "Transport", "Travel", "Abroad", "Medical", "Personal care", "Entertainment", "Shopping",
-    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", "Family", "Family · Home", "Family · Saved for me", "Family · Gift", "Family · Medical", "Add-on card", "Bank charges", "Cash", "People", "Uncategorised",
+    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", "Family", "Family · Home", "Family · Saved for me", "Family · Gift", "Family · Medical", "Add-on card", "Bank charges", "Cash", "People", "Private", "Uncategorised",
 )
 
 /** How a filing choice reads on its chip: the ones that are not spend say so. */

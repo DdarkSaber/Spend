@@ -27,6 +27,13 @@ class BundleReportTest {
         ctx.deleteDatabase("spend.db")
         File(path).copyTo(ctx.getDatabasePath("spend.db").apply { parentFile?.mkdirs() }, overwrite = true)
         val repo = Repo(Store(ctx))
+        // -Dtrack=HDFC:1234:CARD,...: sources to track first; -Darchive=<file>: a history file imported first.
+        System.getProperty("track")?.split(',')?.filter { it.count { c -> c == ':' } == 2 }?.forEach { t ->
+            val (b, l, ty) = t.split(':'); repo.store.track(com.girish.expensetracker.core.Source(b, l, com.girish.expensetracker.core.SourceType.valueOf(ty)))
+        }
+        System.getProperty("archive")?.takeIf { it.isNotEmpty() }?.let { a ->
+            println("REPORT archive " + repo.importArchive(com.girish.expensetracker.core.Archive.parse(File(a).readLines())))
+        }
         // -Dfiling=<file>: a filing file applied first, to check it before it goes to the phone.
         System.getProperty("filing")?.takeIf { it.isNotEmpty() }?.let { println("REPORT filing " + repo.applyFiling(File(it).readText())) }
         val snap = repo.snapshot()

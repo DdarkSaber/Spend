@@ -47,4 +47,9 @@ class V20FixesTest {
         assertEquals("ASHA RAO", StatementCsv.payee("UPI-ASHA RAO-ASHARAO2", true))
         assertEquals("ASHA RAO", StatementCsv.payee("UPI-ASHA RAO-asharao@okaxis-600000000001", true))
     }
+
+    @Test fun addOnCardStatementRowsAreFiledApart() {
+        val t = row(Direction.DEBIT, 1248, "SHOP Bangalore IND · add-on card ARUNKUMAR M P", card, "SHOP Bangalore IND · add-on card ARUNKUMAR M P")
+        assertEquals(Classifier.ADDON_CARD, t.category)
+    }
 }
