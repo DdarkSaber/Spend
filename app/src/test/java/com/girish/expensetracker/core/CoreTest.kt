@@ -483,6 +483,6 @@ class StatementPayeeTest {
         val p = Profile(emptySet(), emptySet(), setOf("Ravi Kumar M P"), emptySet())
         assertTrue(p.isSelfName("RAVI K"))
         assertFalse(p.isSelfName("GIRISH S"))
-        assertFalse(p.isSelfName("ARUNK U"))
+        assertFalse(p.isSelfName("RAVIK U"))
     }
 }

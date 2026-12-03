@@ -215,6 +215,7 @@ fun AppRoot(
                                 else -> ctl.sheet = Sheet.Foreign(u)
                             }
                         },
+                        onDismissLook = { u -> ctl.act { dismissLook(u.key); "Dismissed" } },
                         onLoadDemo = if (BuildConfig.DEBUG) ({ ctl.act { "Loaded ${loadDemo()} demo bank SMS (debug build only)" } }) else null,
                     )
                     Tab.MONTH -> MonthScreen(

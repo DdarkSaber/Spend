@@ -125,6 +125,8 @@ data class Snapshot(
     val notInStatement: List<Row> = emptyList(),
     /** Recent payments only the owner can explain: unnamed transfers out ("who was it to?") and money sent abroad. */
     val askAbout: List<Row> = emptyList(),
+    /** Worth-a-look keys the owner dismissed. */
+    val dismissedLooks: Set<String> = emptySet(),
 ) {
     /** The Worth-a-look key of a row in [askAbout]: "who|<id>" or "rfx|<id>" (a statement row's id is negative). */
     fun askKey(r: Row): String =
@@ -267,7 +269,8 @@ data class Snapshot(
         }
         // A payment that is already asked about isn't also "unusually large".
         val asked = askAbout.map { "big|${it.txn.receivedAt}|${it.txn.amountPaise}" }.toSet()
-        (foreign + otp + nis + ask + UnusualSpend.find(txns, today, money = money).filterNot { it.key in asked }).sortedByDescending { it.day }
+        (foreign + otp + nis + ask + UnusualSpend.find(txns, today, money = money).filterNot { it.key in asked })
+            .filterNot { it.key in dismissedLooks }.sortedByDescending { it.day }
     }
 
     val savings: List<SavingsMonth> by lazy { Savings.months(txns, Ledger.cycles(today, txns, 6)) }
@@ -310,6 +313,18 @@ private const val KEY_SETTLED_OWED = "settled_owed"
 private const val KEY_NOT_SPEND = "not_spend"
 /** Foreign charges the owner entered in rupees (their flag keys): no longer flagged. */
 private const val KEY_FX_DONE = "fx_done"
+/** Cash entries made for a foreign charge: id|BANK|last4 per line, so the card statement's row of it replaces the entry. */
+private const val KEY_FX_LINKS = "fx_links"
+/** Worth-a-look items the owner dismissed (their keys): not shown again, also after a backup is restored. */
+private const val KEY_LOOK_DISMISSED = "look_dismissed"
+/** A foreign charge not counted in rupees is asked about for this long, unless a statement covering it is imported. */
+private const val FX_ASK_DAYS = 60L
+
+/** A foreign-currency card alert seen while reading, with the limit it printed (if any). */
+private data class FxSeen(val sms: RawSms, val at: LocalDateTime, val charge: Unusual, val limit: LimitSeen?)
+
+/** Where a cash entry for a foreign charge was charged. */
+private data class FxLink(val bank: String, val last4: String)
 private const val KEY_CLEANED_128 = "cleaned_128"
 /** Once (1.4.0): overrides that filed a remittance as a spend because "Investment" couldn't be picked are dropped. */
 private const val KEY_CLEANED_140 = "cleaned_140"
@@ -419,6 +434,13 @@ class Repo(val store: Store) {
             }
             done += chunk.size
             onProgress(done, file.items.size)
+        }
+        // Cards and accounts first seen in the history file (an old card's alerts) are the owner's, like those found in
+        // the inbox on the first run, unless the owner switched them off before. Without this their payments were
+        // quietly left out until the owner found them in the accounts sheet.
+        if (counts.values.any { it[1] > 0 }) {
+            val ignored = lines(KEY_IGNORED)
+            ProfileDetector.detect(inbox()).sources.filter { key(it.source) !in ignored }.forEach { store.track(it.source) }
         }
         return ArchiveResult(counts.map { (ch, c) -> ArchiveCount(ch, c[0], c[1], c[2], c[3]) }, file.rejected)
     }
@@ -620,14 +642,15 @@ class Repo(val store: Store) {
         removeMisreadCards()
         val notSpend = lines(KEY_NOT_SPEND).mapNotNull { it.toLongOrNull() }.toSet()
         val hidden = mutableListOf<UnparsedSms>()
+        // Alerts the owner hid, as read: each one still claims its own statement row.
+        val hiddenAlerts = mutableListOf<Pair<ParsedSms, LocalDate>>()
+        val fxSeen = mutableListOf<FxSeen>()
         val alerts = com.girish.expensetracker.core.SameText.keep(store.smsSince(sinceMillis), { it.sender }, { it.body }, { it.receivedAt }, { it.channel })
         // Saved beneficiaries ("added payee Mother with A/c XX2703") name the transfers that print only an account number.
         val payeeBook = com.girish.expensetracker.core.PayeeBook.build(alerts.asSequence().map { it.sender to it.body })
         val otpAttempts = mutableListOf<com.girish.expensetracker.core.OtpAttempt>()
         for (sms in alerts) {
             val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(sms.receivedAt), zone)
-            // "Not a spend": the owner said this alert moved no money (an offer or scam read as a payment).
-            if (sms.id in notSpend) { hidden += UnparsedSms(sms.id, sms.sender, sms.body, at); continue }
             // Reading an SMS is the slow part, and its result only changes when the owner's cards or taught layouts do.
             val read = readings[sms.id] ?: com.girish.expensetracker.core.Reading(
                 SmsReader.read(sms.sender, sms.body, profile, learned),
@@ -635,11 +658,22 @@ class Repo(val store: Store) {
                 CardFacts.limit(sms.sender, sms.body, at),
                 SmsReader.bankOf(sms.sender)?.let { bank -> UnusualSpend.foreignCharge(bank, sms.body, at) },
             ).also { readings[sms.id] = it; fresh[sms.id] = com.girish.expensetracker.core.ParseCache.encode(it) }
+            // "Not a spend": the owner said this alert moved no money (an offer, a scam, or a second copy of a payment).
+            // It still stands for its payment on a statement, so the statement's row of it is not counted either.
+            if (sms.id in notSpend) {
+                hidden += UnparsedSms(sms.id, sms.sender, sms.body, at)
+                (read.result as? ReadResult.Parsed)?.parsed?.let { p ->
+                    hiddenAlerts += p.copy(source = metas[p.source]?.linkedTo ?: p.source) to at.toLocalDate()
+                }
+                continue
+            }
             // Statement and limit SMS move no money but tell how each credit card stands.
             read.statement?.let { statements += it }
             read.limit?.let { limits += it }
 
-            if (at.toLocalDate() >= today.minusDays(7)) read.foreign?.takeIf { it.key !in fxDone }?.let { foreign += it }
+            // A foreign-currency charge: counted in rupees from the card's limit drop when possible (after the loop),
+            // else asked until the owner enters it or a statement covering that day is imported.
+            if (read.result !is ReadResult.Parsed) read.foreign?.takeIf { it.key !in fxDone }?.let { fxSeen += FxSeen(sms, at, it, read.limit) }
             when (val r = read.result) {
                 is ReadResult.Parsed -> {
                     // "Who was it to?": the owner named an unnamed payment out; it then reads like a payment to that name.
@@ -670,7 +704,8 @@ class Repo(val store: Store) {
                     if (t.kind == Kind.LENT && sms.id.toString() in settledLoans) t = t.copy(kind = Kind.REPAID, category = "Lent · settled")
                     rows += Row(t, sms.id, null, sms.body, sms.channel)
                 }
-                is ReadResult.Unparsed -> unparsed += UnparsedSms(sms.id, sms.sender, sms.body, at)
+                // A foreign-currency charge is handled as such (counted from the limit, or asked in rupees), not as unread.
+                is ReadResult.Unparsed -> if (read.foreign == null) unparsed += UnparsedSms(sms.id, sms.sender, sms.body, at)
                 // A card OTP proves a payment was attempted; it is checked against the spends below.
                 ReadResult.Informational -> if (sms.channel == CHANNEL_SMS)
                     com.girish.expensetracker.core.OtpWatch.parse(SmsReader.bankOf(sms.sender), sms.body, at, sms.id)?.let { otpAttempts += it }
@@ -686,7 +721,32 @@ class Repo(val store: Store) {
         // New readings are saved, so the next start (and every refresh) skips reading them again.
         if (fresh.isNotEmpty()) store.saveParsed(parserVersion, fresh)
 
-        for (m in store.manualSince(since)) {
+        // Foreign-currency charges. A card alert that also prints the available limit is counted in rupees when the
+        // limit's drop since the card's previous alert (within 2 days) is a believable rate for that currency. The
+        // rest are asked in rupees until the owner enters them or a statement covering that day is imported.
+        val periods = statementPeriods()
+        for (fx in fxSeen) {
+            val day = fx.at.toLocalDate()
+            val bank = SmsReader.bankOf(fx.sms.sender) ?: continue
+            val card = fx.limit?.let { Source(bank, it.digits.takeLast(4), SourceType.CARD) }
+            val rupees = fx.limit?.let { com.girish.expensetracker.core.ForeignRupees.fromLimits(fx.charge.title, it, limits) }
+            if (card != null && rupees != null && profile.isKnown(card)) {
+                val parsed = ParsedSms(Template.GENERIC_CARD_SPENT, Direction.DEBIT, rupees, card,
+                    com.girish.expensetracker.core.ForeignRupees.merchant(fx.sms.body), day, null, fx.sms.body)
+                var t = Classifier.classify(parsed, fx.at, profile, rules)
+                metas[card]?.linkedTo?.let { acc -> t = t.copy(parsed = t.parsed.copy(source = acc)) }
+                overrides[fx.sms.id]?.let { f -> if (overridable(t)) t = applyOverride(t, f) }
+                splits["sms:${fx.sms.id}"]?.let { t = t.copy(splitWith = it) }
+                lastActivity.merge(card, day) { a, b -> maxOf(a, b) }
+                rows += Row(t, fx.sms.id, null, fx.sms.body, fx.sms.channel)
+                continue
+            }
+            val covered = periods.any { p -> p.source.bank == bank && p.source.type == SourceType.CARD && day in p.from..p.to }
+            if (!covered && !day.isBefore(today.minusDays(FX_ASK_DAYS))) foreign += fx.charge
+        }
+
+        val manuals = store.manualSince(since)
+        for (m in manuals) {
             val parsed = ParsedSms(Template.MANUAL, Direction.DEBIT, m.amountPaise, CASH, m.note, m.day, null, m.category)
             val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(m.createdAt), zone)
             var t = Classifier.classify(parsed, at, profile, rules)
@@ -696,8 +756,17 @@ class Repo(val store: Store) {
             rows += Row(t, null, m.id, null, "cash")
         }
 
+        // Dedupe level 1b: one payment sent as two differently worded alerts, one of them naming nobody (DCB does
+        // this). Done before statement rows are matched, so the statement row meets the copy that is kept.
+        com.girish.expensetracker.core.TwoWordings.apply(rows.toList(), { it.txn }, { it.channel }, { it.rawBody.orEmpty() }).let { rows.clear(); rows += it }
+
         // Imported statement rows fill history and what alerts never reported (SBI credits, email-only card spends).
         val groups = cardGroups()
+        // Foreign charges the owner entered in rupees, by cash entry id: replaced by the card statement's own row
+        // of that charge (the exact rupees), so it is never counted twice.
+        val fxLinks = fxLinks()
+        val manualById = manuals.associateBy { it.id }
+        val replacedManual = HashSet<Long>()
         // The same payment in two imports (a CSV and later the PDF of one month) is one payment: a row with a twin
         // from another import (same account or card, direction and amount, a day apart at most) is dropped. Rows of
         // one import are all kept: two equal metro taps on a day are two payments.
@@ -745,6 +814,21 @@ class Repo(val store: Store) {
             val legacy = s.batch.isEmpty()
             val match = alertFor(source, s, legacy)
             if (match != null) { if (!legacy) used += match; continue }
+            // An alert the owner hid (a duplicate, an offer) still stands for this row: the row isn't counted either.
+            val window = if (source.type == SourceType.CARD) 3L else 2L
+            val hiddenTwin = hiddenAlerts.indexOfFirst { (p, d) ->
+                p.direction == dir && p.amountPaise == s.amountPaise && p.source.bank == source.bank &&
+                    sameStatementSource(p.source, source, groups) && kotlin.math.abs(d.toEpochDay() - s.day.toEpochDay()) <= window
+            }
+            if (hiddenTwin >= 0) { hiddenAlerts.removeAt(hiddenTwin); continue }
+            // A foreign charge entered in rupees: the statement's row is the same charge at the exact amount.
+            val fxCategory = if (s.debit && source.type == SourceType.CARD) fxLinks.entries.firstOrNull { (id, l) ->
+                val m = manualById[id]
+                m != null && id !in replacedManual && l.bank == source.bank &&
+                    (l.last4 == source.last4 || sameStatementSource(Source(l.bank, l.last4, SourceType.CARD), source, groups)) &&
+                    kotlin.math.abs(m.day.toEpochDay() - s.day.toEpochDay()) <= 4 &&
+                    kotlin.math.abs(m.amountPaise - s.amountPaise) <= m.amountPaise / 8
+            }?.let { (id, _) -> replacedManual += id; manualById.getValue(id).category } else null
             if (-s.id in notSpend) { hidden += UnparsedSms(-s.id, "Statement · ${source.bank}", s.description, s.day.atTime(12, 0)); continue }
             val other = com.girish.expensetracker.core.StatementCsv.payee(s.description, s.debit)
             val parsed = ParsedSms(if (s.debit) Template.STATEMENT_DEBIT else Template.STATEMENT_CREDIT, dir, s.amountPaise, source, other, s.day, null, s.description)
@@ -752,6 +836,7 @@ class Repo(val store: Store) {
                 debitPerson[-s.id]?.takeIf { p.direction == Direction.DEBIT }?.let { p.copy(counterparty = it) } ?: p
             }
             var t = Classifier.classify(named, s.day.atTime(12, 0), profile, rules)
+            fxCategory?.let { c -> if (overrides[-s.id] == null && overridable(t)) t = applyOverride(t, null to c) }
             overrides[-s.id]?.let { f -> if (overridable(t)) t = applyOverride(t, f) }
             splits["stmt:${s.id}"]?.let { t = t.copy(splitWith = it) }
             creditPerson[-s.id]?.let { label ->
@@ -763,6 +848,7 @@ class Repo(val store: Store) {
             rows += Row(t, null, null, s.description, "stmt", stmtId = s.id)
         }
         val matchedAlerts = used.map { rows[it].txn }
+        if (replacedManual.isNotEmpty()) rows.removeAll { it.manualId in replacedManual }
 
         // Family by default: a payment to someone who holds an add-on card on the owner's statement (mother, brother)
         // is money to family, not the owner's spend, until the owner files it otherwise.
@@ -818,6 +904,7 @@ class Repo(val store: Store) {
             otpMissing = otpMissing,
             notInStatement = notInStatement,
             askAbout = askAbout,
+            dismissedLooks = lines(KEY_LOOK_DISMISSED),
             unparsed = unparsed.reversed(),
             hidden = hidden.reversed(),
             newSources = newSources.map { (s, body) -> NewSource(s, body) },
@@ -940,7 +1027,7 @@ class Repo(val store: Store) {
         return added
     }
 
-    /** "MEENAKSHI P", "Ms.Meena", "ARUNK U" -> the first 5 letters of the first name ("meena", "arunk"). */
+    /** "LAKSHMI P", "Ms.Lakshmi", "RAVIK U" -> the first 5 letters of the first name ("laksh", "ravik"). */
     private fun familyKey(name: String): String? =
         name.lowercase().replace(Regex("^(?:mr|mrs|ms|dr)\\.?\\s*"), "").split(Regex("[^a-z]+")).firstOrNull { it.length >= 4 }?.take(5)?.takeIf { it.length >= 4 }
 
@@ -1064,6 +1151,28 @@ class Repo(val store: Store) {
 
     /** A foreign charge entered in rupees: its flag goes away. */
     fun foreignEntered(key: String) = store.setSetting(KEY_FX_DONE, (lines(KEY_FX_DONE) + key).joinToString("\n"))
+
+    /**
+     * The owner entered a foreign charge in rupees: a cash entry now, linked to the card so that the card statement's
+     * own row of the charge (the exact rupees) replaces it once imported.
+     */
+    fun enterForeign(charge: Unusual, day: LocalDate, paise: Long, note: String, category: String) {
+        val id = store.addManual(day, paise, note, category)
+        val bank = Regex("On your (\\w+) card").find(charge.text)?.groupValues?.get(1)
+        if (id > 0 && bank != null) {
+            val last4 = Regex("\\bcard (\\d{4})\\b").find(charge.text)?.groupValues?.get(1) ?: UNASSIGNED
+            store.setSetting(KEY_FX_LINKS, (lines(KEY_FX_LINKS) + "$id|$bank|$last4").joinToString(NL))
+        }
+        foreignEntered(charge.key)
+    }
+
+    private fun fxLinks(): Map<Long, FxLink> = lines(KEY_FX_LINKS).mapNotNull { l ->
+        val p = l.split('|')
+        p.getOrNull(0)?.toLongOrNull()?.takeIf { p.size == 3 }?.let { it to FxLink(p[1], p[2]) }
+    }.toMap()
+
+    /** "Dismiss" on a Worth-a-look card: kept in settings, so a restored backup doesn't bring it back. */
+    fun dismissLook(key: String) = store.setSetting(KEY_LOOK_DISMISSED, (lines(KEY_LOOK_DISMISSED) + key).joinToString(NL))
 
     /** "Not a spend": this alert is never counted again (undo from More -> Hidden payments). */
     fun markNotSpend(smsId: Long) = store.setSetting(KEY_NOT_SPEND, (lines(KEY_NOT_SPEND) + smsId.toString()).joinToString("\n"))

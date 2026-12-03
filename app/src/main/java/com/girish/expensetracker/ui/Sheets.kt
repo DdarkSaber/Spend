@@ -209,15 +209,24 @@ internal fun RowSheet(
                 }
                 item { Text("File it as", style = MaterialTheme.typography.titleSmall, color = t.ink) }
                 item {
-                    // Spend categories, then the ones that make it something other than spend: "Lent" (to this person;
-                    // for a shop use "Paid for a friend"), an investment, or the owner's own money moved.
+                    // First the choices that make it something other than spend, so they are never lost below 30 spend
+                    // categories: an investment, the owner's own money moved, or "Lent" (to this person; for a shop use
+                    // "Paid for a friend"). Then the spend categories.
                     val special = listOfNotNull(
-                        com.girish.expensetracker.core.Classifier.LENT.takeIf { named && type == PayeeType.PERSON },
                         com.girish.expensetracker.core.Classifier.INVESTMENT,
                         com.girish.expensetracker.core.Classifier.TRANSFER,
+                        com.girish.expensetracker.core.Classifier.LENT.takeIf { named && type == PayeeType.PERSON },
                     )
+                    Text("Not spend", style = MaterialTheme.typography.labelLarge, color = t.ink2)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        (CATEGORIES + special).forEach { c ->
+                        special.forEach { c ->
+                            FilterChip(category == c, { category = c }, { Text(categoryLabel(c)) }, colors = chipColors(), border = chipBorder(category == c))
+                        }
+                    }
+                    Gap(8.dp)
+                    Text("Spend", style = MaterialTheme.typography.labelLarge, color = t.ink2)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CATEGORIES.forEach { c ->
                             FilterChip(category == c, { category = c }, { Text(categoryLabel(c)) }, colors = chipColors(), border = chipBorder(category == c))
                         }
                     }

@@ -24,6 +24,14 @@ object SameText {
         else -> 3
     }
 
+    /** A bank reference (6+ digits) or a time of day ("16:47:09"): text that names exactly one payment. */
+    private val pinsOnePayment = Regex("\\d{6,}|\\d{1,2}:\\d{2}:\\d{2}")
+
+    private fun sameDay(a: Long, b: Long): Boolean {
+        val zone = java.time.ZoneId.systemDefault()
+        return java.time.Instant.ofEpochMilli(a).atZone(zone).toLocalDate() == java.time.Instant.ofEpochMilli(b).atZone(zone).toLocalDate()
+    }
+
     /** [items] in time order; returns the ones to read, still in time order. */
     fun <T> keep(items: List<T>, sender: (T) -> String, body: (T) -> String, at: (T) -> Long, channel: (T) -> String): List<T> {
         val dropped = BooleanArray(items.size)
@@ -35,6 +43,12 @@ object SameText {
             val sameKey = ch + "\u0000" + sender(item) + "\u0000" + body(item)
             val prev = lastSeen.put(sameKey, at(item))
             if (prev != null && kotlin.math.abs(at(item) - prev) < SAME_CHANNEL_MS) { dropped[i] = true; return@forEachIndexed }
+            // A history file (Truecaller) can hold one alert twice, stamped hours apart on the same day. When the text
+            // pins one payment (a bank reference or a time), the copy is dropped; text without either ("Rs.5000
+            // deducted from your A/c") could be two real payments and stays.
+            if (prev != null && ch.startsWith("archive:") && sameDay(prev, at(item)) && pinsOnePayment.containsMatchIn(body(item))) {
+                dropped[i] = true; return@forEachIndexed
+            }
 
             val text = normalize(body(item))
             val list = byText.getOrPut(text) { mutableListOf() }

@@ -81,7 +81,7 @@ object StatementText {
     /** A description that says its own direction (SBI "WDL TFR" / "DEP TFR", UPI "/DR/" or "/CR/"). */
     private val explicitDirection = Regex("^(?:wdl|dep) tfr\\b|^(?:to|by) transfer\\b|upi/(?:dr|cr)/", I)
 
-    /** Marks a row of a family member's add-on card ("… · add-on card ARUNKUMAR M P"). */
+    /** Marks a row of a family member's add-on card ("… · add-on card RAVIKUMAR S K"). */
     const val ADDON_MARK = " · add-on card "
 
     private val fullBanks = listOf(

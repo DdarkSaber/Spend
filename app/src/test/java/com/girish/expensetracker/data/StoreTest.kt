@@ -66,7 +66,7 @@ class StoreTest {
     @Test fun ignoringStopsTrackingAndUnignoringBringsItBack() {
         context.deleteDatabase("spend.db")
         val repo = Repo(Store(context))
-        val card = Source("HDFC", "8164", SourceType.CARD)
+        val card = Source("HDFC", "1234", SourceType.CARD)
         repo.store.track(card)
         repo.saveSourceMeta(SourceMeta(card, SourceStatus.IGNORED))
         assertTrue(card !in repo.store.tracked())

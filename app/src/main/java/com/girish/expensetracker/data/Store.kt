@@ -500,7 +500,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
         writableDatabase.insertWithOnConflict("rule", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun addManual(day: LocalDate, amountPaise: Long, note: String, category: String, owedTo: String? = null, owedLabel: String? = null) {
+    /** Returns the new entry's id. */
+    fun addManual(day: LocalDate, amountPaise: Long, note: String, category: String, owedTo: String? = null, owedLabel: String? = null): Long {
         val v = ContentValues().apply {
             owedTo?.let { put("owed_to", it) }
             owedLabel?.let { put("owed_label", it) }
@@ -510,7 +511,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
             put("category", category)
             put("created_at", System.currentTimeMillis())
         }
-        writableDatabase.insert("manual", null, v)
+        return writableDatabase.insert("manual", null, v)
     }
 
     fun deleteManual(id: Long) {

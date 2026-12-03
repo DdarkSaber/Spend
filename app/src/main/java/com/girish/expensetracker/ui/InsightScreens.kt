@@ -98,7 +98,7 @@ internal fun LockScreen(onUnlock: () -> Unit) {
 // ---------------------------------------------------------------- worth a look
 
 @Composable
-internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit = {}) {
+internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit = {}, onDismiss: (Unusual) -> Unit = {}) {
     if (items.isEmpty()) return
     val t = LocalTones.current
     Panel(padding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp)) {
@@ -120,7 +120,16 @@ internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit 
                         Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = t.warn, modifier = Modifier.size(20.dp))
                     }
                 },
-                trailing = { Text(u.day.format(dm).uppercase(), style = DataLabel, color = t.ink3) },
+                trailing = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(u.day.format(dm).uppercase(), style = DataLabel, color = t.ink3)
+                        // Seen it and it's fine: gone for good (kept in settings, so a restored backup doesn't bring it back).
+                        Text(
+                            "Dismiss", style = MaterialTheme.typography.labelLarge, color = t.accent,
+                            modifier = Modifier.clickable { onDismiss(u) }.padding(top = 6.dp, bottom = 2.dp),
+                        )
+                    }
+                },
             )
         }
     }

@@ -12,6 +12,8 @@ object Classifier {
     /** A jewellery chit paid monthly: money the family keeps for the owner. */
     private val chitPayees = listOf("GRT JEW", "THANGA MALI", "THANGAMALIGA", "THANGAMAYIL", "G~R~THANGA", "G R THANGA")
     private val refundWords = listOf("REFUND", "PLAYSTORE", "GOOGLE", "AMAZON", "FLIPKART", "PAYTM", "RAZORPAY", "BILLDESK")
+    /** A purchase given back by the bank ("DEBIT CARD PUR ADJ", "REVERSAL", a chargeback): it undoes a spend, so it is a refund. */
+    private val reversal = Regex("\\bPUR(?:CHASE)?\\.? ?ADJ|\\bREVERS(?:AL|ED)\\b|CHARGE ?BACK", RegexOption.IGNORE_CASE)
 
     fun classify(p: ParsedSms, receivedAt: LocalDateTime, profile: Profile, payeeRules: PayeeRules = PayeeRules.EMPTY): Txn {
         val name = p.counterparty.orEmpty()
@@ -67,10 +69,12 @@ object Classifier {
             }
 
             Template.HDFC_DEPOSIT ->
-                txn(Kind.INCOME, category = if ("SALARY" in narration) "Salary" else "Money in", salary = "SALARY" in narration)
+                if (reversal.containsMatchIn(narration)) txn(Kind.REFUND, PayeeType.MERCHANT, "Refund")
+                else txn(Kind.INCOME, category = if ("SALARY" in narration) "Salary" else "Money in", salary = "SALARY" in narration)
 
             Template.HDFC_IMPS_RECEIVED, Template.DCB_CREDIT ->
-                txn(Kind.INCOME, category = "Money in")
+                if (reversal.containsMatchIn(narration)) txn(Kind.REFUND, PayeeType.MERCHANT, "Refund")
+                else txn(Kind.INCOME, category = "Money in")
 
             // Other banks (generic rules) and imported statement rows: same decisions as the exact layouts above.
             Template.GENERIC_DEBIT, Template.STATEMENT_DEBIT -> when {
@@ -95,6 +99,7 @@ object Classifier {
 
             Template.GENERIC_CREDIT, Template.STATEMENT_CREDIT -> when {
                 "SALARY" in narration || "SALARY" in upper -> txn(Kind.INCOME, category = "Salary", salary = true)
+                reversal.containsMatchIn(narration) -> txn(Kind.REFUND, PayeeType.MERCHANT, "Refund")
                 // Money in on a card is never a friend: a bill payment, or a shop's refund (cashback stays a reward).
                 p.source.type == SourceType.CARD && "CASHBACK" !in upper && "CASHBACK" !in narration ->
                     if (cardPaymentWords.containsMatchIn(narration) || cardPaymentWords.containsMatchIn(upper) || isExportPlaceholder(name)) txn(Kind.TRANSFER, category = "Card bill")

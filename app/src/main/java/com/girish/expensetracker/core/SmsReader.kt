@@ -74,6 +74,17 @@ object SmsReader {
         return if (mine.size == 1) p.copy(source = mine.first()) else p
     }
 
+    /**
+     * A payee the bank never filled in: SBI's template text ("trf to {payeeName}", "DUMMY NAME"), a link ("https") or
+     * a time stamp ("19:04:47- DCB Bank LTD"). Read as no name, so the payment can pair with the owner's own account
+     * or be asked about, instead of looking like a real payee.
+     */
+    private val placeholderName = Regex("^\\{\\w*\\}$|^dummy ?name$|^https?$|^\\d{1,2}:\\d{2}(?::\\d{2})?\\b", RegexOption.IGNORE_CASE)
+
+    fun isPlaceholderName(name: String?): Boolean = name != null && placeholderName.containsMatchIn(name.trim())
+
+    private fun withoutPlaceholderName(p: ParsedSms): ParsedSms = if (isPlaceholderName(p.counterparty)) p.copy(counterparty = null) else p
+
     /** The bank behind a DLT sender ("VM-AXISBK-S" -> "AXIS"), or null for anything that isn't a bank. */
     /** The first DLT entity code of [bank] ("AXIS" -> "AXISBK"), for synthetic senders of notification alerts. */
     fun codeFor(bank: String): String? = bankCodes.entries.firstOrNull { it.value == bank }?.key
@@ -106,6 +117,10 @@ object SmsReader {
         "pay now", "payment is due", "payment due", "due date", "is due on", "is due by", "kindly pay", "please pay",
         // Truecaller rebuilds a card's bill reminder as a spend "at BILL DUE ON 21ST DEC".
         "at bill due", "bill due on",
+        // Offers to turn a past spend into EMIs ("Hurry! Split Rs.10796 spent on ... into SmartEMIs"): no new money.
+        "smartemi", "smart emi", "into emis", "convert to emi", "convert it to emi",
+        // ICICI's "Rs 307/min Rs 100 due for ICICI Bank Credit Card XX1234 ... Ignore if paid".
+        "ignore if paid", "/min rs",
     )
 
     private val looksTransactional = Regex(
@@ -145,7 +160,7 @@ object SmsReader {
                 // Layouts the owner taught by tapping an SMS come before the generic guesses.
                 ?: learned.asSequence().filter { it.bank == bank }.firstNotNullOfOrNull { Teach.parse(it, text) }
                 ?: Generic.parse(text, bank)
-            )?.let { p -> withOnlySource(p, profile) }
+            )?.let { p -> withOnlySource(p, profile) }?.let(::withoutPlaceholderName)
         // Offer and scam wording is never a transaction, however money-like it reads ("Rs.60,000 credited to your
         // pre-approved loan"). Exact layouts can't match such text; the generic rules are stopped here.
         // The payee's own name is left out of that check: "...to LUCKY RESTAURANT" is a real payment.
@@ -443,7 +458,8 @@ internal object Generic {
     private val paymentFor = Regex("payment of (?:rs\\.?|inr|₹)\\s?[\\d,.]+ for ([A-Za-z][\\w &'.-]{1,30}?)\\s+(?:via|using|on)\\b", I)
     private const val END = "(?:\\s+on\\s|\\s+\\d{1,2}[-/]|\\s+thru\\b|\\s+through\\b|\\s+via\\b|\\s+ref\\b|\\s+upi\\b|\\s+rrn\\b|\\s+has\\b|\\s+is\\b|" +
         "\\s+was\\b|\\s+for\\b|\\s+from\\b|\\s+refunded\\b|\\s+credited\\b|\\s+avl|\\s+total|\\.\\s|\\.(?=[A-Za-z]{2,})|\\.$|;|,|/(?![cC]\\b)|\\(|$)"
-    private val atPlace = Regex("\\bat\\s+([^.;]+?)$END", I)
+    // HDFC cards print the shop as "at ..ADYAR ANANDA BHA_ on": the leading dots are not part of the name.
+    private val atPlace = Regex("\\bat\\s+\\.*([^.;]+?)$END", I)
     private val toWhom = Regex("\\b(?:towards|trf to|to)\\b\\s*:?\\s*([^.;(]+?)$END", I)
     private val fromWhom = Regex("\\b(?:from|by)\\s+([^.;(]+?)$END", I)
     /** Axis prints the shop after the time: "05-10-25 09:43:27 IST Swiggy Limi Avl Limit". */

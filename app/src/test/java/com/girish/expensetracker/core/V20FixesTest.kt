@@ -37,8 +37,8 @@ class V20FixesTest {
     }
 
     @Test fun moneyBackFromFamilyDoesNotLowerOwnSpend() {
-        val home = Txn(ParsedSms(Template.STATEMENT_DEBIT, Direction.DEBIT, 20000000, acct, "Ms.Meena", LocalDate.of(2026, 11, 22), null, null), Kind.SPEND, PayeeType.PERSON, "Family", at)
-        val back = Txn(ParsedSms(Template.STATEMENT_CREDIT, Direction.CREDIT, 20000000, acct, "Ms.Meena", LocalDate.of(2026, 11, 22), null, null), Kind.PERSON_CREDIT, PayeeType.PERSON, "Paid back", at)
+        val home = Txn(ParsedSms(Template.STATEMENT_DEBIT, Direction.DEBIT, 20000000, acct, "Ms.Lakshmi", LocalDate.of(2026, 11, 22), null, null), Kind.SPEND, PayeeType.PERSON, "Family", at)
+        val back = Txn(ParsedSms(Template.STATEMENT_CREDIT, Direction.CREDIT, 20000000, acct, "Ms.Lakshmi", LocalDate.of(2026, 11, 22), null, null), Kind.PERSON_CREDIT, PayeeType.PERSON, "Paid back", at)
         val out = Owe.settle(listOf(home, back)).txns
         assertEquals(20000000L, out[1].plainInPaise)
     }
@@ -49,7 +49,7 @@ class V20FixesTest {
     }
 
     @Test fun addOnCardStatementRowsAreFiledApart() {
-        val t = row(Direction.DEBIT, 1248, "SHOP Bangalore IND · add-on card ARUNKUMAR M P", card, "SHOP Bangalore IND · add-on card ARUNKUMAR M P")
+        val t = row(Direction.DEBIT, 1248, "SHOP Bangalore IND · add-on card RAVIKUMAR S K", card, "SHOP Bangalore IND · add-on card RAVIKUMAR S K")
         assertEquals(Classifier.ADDON_CARD, t.category)
     }
 }

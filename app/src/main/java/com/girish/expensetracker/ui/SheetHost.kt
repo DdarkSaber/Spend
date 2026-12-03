@@ -222,7 +222,7 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
         }
 
         is Sheet.Foreign -> AddCashSheet(onDismiss = close, foreign = sheet.charge) { day, paise, note, category ->
-            ctl.act { store.addManual(day, paise, note, category); foreignEntered(sheet.charge.key); "Added ${rupees(paise)} · $category" }
+            ctl.act { enterForeign(sheet.charge, day, paise, note, category); "Added ${rupees(paise)} · $category" }
         }
 
         Sheet.NewTrip -> NewTripSheet(onDismiss = close) { name, start, end ->

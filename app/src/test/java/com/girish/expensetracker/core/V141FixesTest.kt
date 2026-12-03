@@ -220,7 +220,7 @@ class StatementRowsTest {
     @Test fun addOnCardRowsAreMarkedAndFiledApart() {
         val p = StatementText.parse(listOf(
             "SBI Card", "Credit Card Number", "XXXX XXXX XXXX XX21", "RAVI P",
-            "TRANSACTIONS FOR ARUNKUMAR M P", "02 Nov 26 ZOMATO NEWDELHI IND 317.09 D",
+            "TRANSACTIONS FOR RAVIKUMAR S K", "02 Nov 26 ZOMATO NEWDELHI IND 317.09 D",
             "TRANSACTIONS FOR RAVI P", "06 Nov 26 PYU*AMAZON Bangalore IND 293.00 D",
         ), "SBI_Card_Statement_4321_01-12-2026.pdf")
         assertEquals("4321", p.last4)
