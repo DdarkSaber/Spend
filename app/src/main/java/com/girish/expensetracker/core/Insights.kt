@@ -19,9 +19,12 @@ object UnusualSpend {
         if (!spentWords.containsMatchIn(body)) return null
         // A remittance quotes the rate and debits rupees ("INR 1,88,900 debited ... USD2000.0@94.45"): already counted.
         if (Remittance.isRemittance(body)) return null
+        val where = cardDigits.find(body)?.groupValues?.get(1)?.let { "card $it" } ?: "card or account"
         return Unusual("fx|${at.toLocalDate()}|${m.value}", "Foreign charge: ${m.groupValues[1].uppercase()} ${m.groupValues[2]}",
-            "On your $bank card or account. Check it's yours; the rupee amount appears on the statement.", at.toLocalDate())
+            "On your $bank $where. Check it's yours; the rupee amount appears on the statement.", at.toLocalDate())
     }
+
+    private val cardDigits = Regex("card\\s*(?:no\\.?\\s*)?(?:ending\\s*(?:with\\s*)?)?[xX*]*\\s*(\\d{4})\\b", RegexOption.IGNORE_CASE)
 
     /** Recent payments (last [days] days) that look like a double charge or are far bigger than usual. */
     fun find(txns: List<Txn>, today: LocalDate, money: (Long) -> String, days: Long = 7): List<Unusual> {
@@ -29,8 +32,9 @@ object UnusualSpend {
         val recent = spends.filter { !it.day.isBefore(today.minusDays(days)) }
         val out = mutableListOf<Unusual>()
 
-        // Same payee, same amount, within 10 minutes, as two separate SMS.
-        recent.sortedBy { it.receivedAt }.zipWithNext().forEach { (a, b) ->
+        // Same payee, same amount, within 10 minutes, as two separate SMS. Cash entries are left out: their time is
+        // when the owner typed them, so two entered one after another are not a double charge.
+        recent.filter { it.parsed.source.bank != "CASH" }.sortedBy { it.receivedAt }.zipWithNext().forEach { (a, b) ->
             val same = a.amountPaise == b.amountPaise && !a.parsed.counterparty.isNullOrBlank() &&
                 normalizeName(a.parsed.counterparty!!) == normalizeName(b.parsed.counterparty.orEmpty())
             if (same && ChronoUnit.MINUTES.between(a.receivedAt, b.receivedAt) <= 10) {
@@ -52,6 +56,42 @@ object UnusualSpend {
         }
         return out
     }
+}
+
+/**
+ * The rupees of a foreign-currency card charge, from the card's available limit. ICICI and others print the limit
+ * after every alert ("USD 53.10 spent ... Avl Limit: INR 1,45,051.08"), so the drop since the card's previous alert is
+ * what the charge cost, markup included. Used only when that is believable: the previous alert is at most
+ * [MAX_GAP_HOURS] old (a bill payment in between would raise the limit) and the rate is plausible for the currency.
+ */
+object ForeignRupees {
+
+    const val MAX_GAP_HOURS = 48L
+
+    /** Rupees per unit, with room for the bank's markup and years of rate moves. */
+    private val rates = mapOf(
+        "USD" to 70.0..100.0, "EUR" to 75.0..115.0, "GBP" to 90.0..135.0, "AED" to 19.0..28.0, "SGD" to 52.0..75.0,
+        "AUD" to 46.0..68.0, "CAD" to 52.0..75.0, "JPY" to 0.45..0.8, "CHF" to 80.0..120.0, "THB" to 2.0..3.0, "MYR" to 16.0..23.0,
+    )
+
+    private val charge = Regex("\\b([A-Z]{3}) ([\\d,]+(?:\\.\\d{1,2})?)")
+
+    /** [title] is the flag's "Foreign charge: USD 53.10"; [own] the charge alert's limit; [limits] every limit seen. */
+    fun fromLimits(title: String, own: LimitSeen, limits: List<LimitSeen>): Long? {
+        val m = charge.find(title) ?: return null
+        val range = rates[m.groupValues[1]] ?: return null
+        val amount = m.groupValues[2].replace(",", "").toDoubleOrNull()?.takeIf { it > 0 } ?: return null
+        val previous = limits.filter { it.bank == own.bank && it.digits == own.digits && it.at.isBefore(own.at) }.maxByOrNull { it.at } ?: return null
+        if (java.time.Duration.between(previous.at, own.at).toHours() > MAX_GAP_HOURS) return null
+        val rupees = previous.availablePaise - own.availablePaise
+        if (rupees <= 0) return null
+        return rupees.takeIf { rupees / 100.0 / amount in range }
+    }
+
+    private val shop = Regex("\\b(?:on|at)\\s+([A-Za-z][^.]*?)\\.?\\s*(?:Avl|Avbl|Available|If not|Not you)", RegexOption.IGNORE_CASE)
+
+    /** The merchant of a foreign charge alert ("... on ANTHROPIC, PBC. Avl Limit"). */
+    fun merchant(body: String): String? = shop.find(body)?.groupValues?.get(1)?.trim()?.trimEnd(',', '.')?.takeIf { it.length >= 2 }
 }
 
 /** Salary in, spend out, and the share saved, for one month. */

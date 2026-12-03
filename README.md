@@ -16,13 +16,28 @@ No sign-up · no bank login · no internet permission · everything stays on the
 
 ## Download
 
-1. Get **`Spend-v2.0.0.apk`** from [Releases](../../releases/latest)
+1. Get **`Spend-v2.1.0.apk`** from [Releases](../../releases/latest)
 2. Android 12 or newer; allow "Install unknown apps" when asked
 3. Open it, tap **Grant permissions**. Your last 120 days of bank SMS are read once
 
 > SMS greyed out? Android restricts it for apps outside the Play Store: **App info → ⋮ → Allow restricted settings**, then grant again.
 
 ---
+
+## New in 2.1
+
+Fixes from importing years of history (a Truecaller backup plus statements):
+
+| | |
+|---|---|
+| 💵 **Foreign charges in ₹** | A card alert that prints the available limit ("USD 53.10 spent ... Avl Limit") is counted in rupees from the limit's drop. Others stay in *Worth a look* until you enter them or a statement covering them is imported; what you entered is then replaced by the statement's exact amount, never counted twice |
+| 🧹 **History without doubles** | An alert saved twice in a backup, or sent twice in two wordings, counts once; hiding a copy no longer brings back its statement row |
+| 🏷️ **More payees named** | HDFC card alerts written "at ..SHOP NAME_" now show the shop; bank placeholders ("{payeeName}", "DUMMY NAME") read as no name, so the transfer pairs with your own account or is asked about |
+| ↩️ **Reversals are refunds** | "PUR ADJ", "reversal" and chargeback credits undo the spend instead of counting as money in |
+| 🚫 **Not payments** | EMI-conversion offers and "min due" reminders are no longer counted as spends |
+| 📈 **Investment and Transfer first** | "File it as" now starts with Investment, Transfer and Lent, so they aren't lost below the spend categories |
+| ✖️ **Dismiss** | Every *Worth a look* card can be dismissed, and stays dismissed after restoring a backup |
+| 🗃️ **Old cards counted** | Cards and accounts found only in an imported history file are tracked right away |
 
 ## New in 2.0
 
@@ -179,7 +194,7 @@ Requirements: Android Studio (JDK 17+), Android SDK 37.
 ```bash
 git clone https://github.com/DdarkSaber/Spend.git
 cd Spend
-./gradlew testDebugUnitTest   # 309 tests
+./gradlew testDebugUnitTest   # 329 tests
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/
 ```
 
