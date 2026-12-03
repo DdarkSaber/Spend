@@ -273,7 +273,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
     }
     val many = cycles.size > 6
     val perCycle = remember(snap, withInvestments, cycles) {
-        cycles.map { r -> Ledger.byCategoryIn(snap.txns, r).filter { (k, v) -> v > 0 && (withInvestments || k != "Investment") } }
+        cycles.map { r -> Ledger.byCategoryIn(snap.txns, r).filter { (k, v) -> v > 0 && (withInvestments || k !in NOT_MINE) } }
     }
     val top = perCycle.flatMap { it.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.sum() }
         .entries.sortedByDescending { it.value }.take(5).map { it.key }
@@ -282,7 +282,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
     val maxTotal = (totals.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val progress = drawIn(withInvestments)
     // Tap a month (bar or label) to open it below; tap it again to close.
-    var picked by remember(snap, span) { mutableStateOf<Int?>(null) }
+    var picked by remember(span) { mutableStateOf<Int?>(null) }
     fun pick(i: Int) { picked = if (picked == i) null else i }
 
     Panel {
@@ -387,7 +387,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
 private fun MonthDetail(snap: Snapshot, range: ClosedRange<java.time.LocalDate>, withInvestments: Boolean, isNew: (Row) -> Boolean, onRow: (Row) -> Unit) {
     val t = LocalTones.current
     val rows = remember(snap, range, withInvestments) {
-        snap.rows.filter { it.txn.day in range && Ledger.monthAmount(it.txn) != 0L && (withInvestments || it.txn.category != "Investment") }
+        snap.rows.filter { it.txn.day in range && Ledger.monthAmount(it.txn) != 0L && (withInvestments || it.txn.category !in NOT_MINE) }
     }
     val byCat = rows.groupBy { it.txn.category }.mapValues { (_, r) -> r.sumOf { Ledger.monthAmount(it.txn) } }.toList().sortedByDescending { it.second }
     var openCat by remember(range) { mutableStateOf<String?>(null) }
@@ -426,7 +426,7 @@ class DailySeries(val days: List<java.time.LocalDate>, val now: LongArray, val p
 }
 
 fun dailySeries(snap: Snapshot, salaryMonth: Boolean): DailySeries {
-    val byDay = snap.txns.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(Ledger::todayAmount) }
+    val byDay = snap.txns.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(Ledger::ownAmount) }
     val days: List<java.time.LocalDate>
     val priorDays: List<java.time.LocalDate>
     if (salaryMonth) {

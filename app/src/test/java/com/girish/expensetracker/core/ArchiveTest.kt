@@ -12,7 +12,7 @@ class ArchiveTest {
     @Test fun readsAlertsAndRowsAndRejectsUndated() {
         val p = Archive.parse(listOf(
             header,
-            """{"t":"alert","channel":"archive:truecaller","sender":"TC-SBICRD-T","body":"Rs.1,250.00 spent on your SBI Credit Card ending 3652 at SHOP on 01/11/26.","at":1761982200000}""",
+            """{"t":"alert","channel":"archive:truecaller","sender":"TC-SBICRD-T","body":"Rs.1,250.00 spent on your SBI Credit Card ending 4321 at SHOP on 01/11/26.","at":1761982200000}""",
             "",
             """{"t":"row","channel":"archive:gmail","bank":"hdfc","last4":"5185","type":"ACCOUNT","day":"2026-04-16","amountPaise":120015,"debit":true,"description":"UPI-SHOP"}""",
             """{"t":"alert","channel":"archive:truecaller","sender":"TC-HDFCBK-T","body":"Sent Rs.10"}""",

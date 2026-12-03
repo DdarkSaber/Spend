@@ -81,22 +81,12 @@ internal fun rememberPickers(ctl: AppController): Pickers {
             msg
         }
     }
-    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) ctl.load({
-            runCatching { ctl.context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() } }.getOrNull()
-        }) { text ->
-            // Spend's own Export CSV: restore the ledger instead of reading it as a bank statement.
-            if (text != null && com.girish.expensetracker.core.SpendExport.isExport(text)) {
-                ctl.act { restoreExport(text) }
-                return@load
-            }
-            val r = text?.let { runCatching { StatementCsv.parse(it) }.getOrNull() }
-            when {
-                r == null -> ctl.say("Couldn't read that file")
-                r.problem != null -> ctl.say(r.problem)
-                else -> ctl.sheet = Sheet.ImportCsv(r)
-            }
-        }
+    // A statement: PDF (password asked when it has one), CSV, or Spend's own Export CSV (restores the ledger).
+    // Several can be picked at once (seven monthly card PDFs): they open one after another.
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        ctl.statementQueue.clear()
+        ctl.statementQueue.addAll(uris.drop(1))
+        uris.firstOrNull()?.let { openStatementFile(ctl, it) }
     }
 
     // Contacts: asked only from More → Match with contacts; matched on the phone, only the matches are kept.
@@ -137,7 +127,7 @@ internal fun rememberPickers(ctl: AppController): Pickers {
             saveBackup = { pw -> password = pw; saveLauncher.launch("spend-backup-${LocalDate.now()}.spendbackup") },
             restoreBackup = { pw -> password = pw; restoreLauncher.launch(arrayOf("*/*")) },
             startAutoBackup = { pw -> password = pw; autoLauncher.launch("spend-auto-backup.spendbackup") },
-            openCsv = { csvLauncher.launch(arrayOf("text/*", "application/vnd.ms-excel", "application/octet-stream")) },
+            openCsv = { csvLauncher.launch(arrayOf("application/pdf", "text/*", "application/vnd.ms-excel", "application/octet-stream")) },
             openArchive = { archiveLauncher.launch(arrayOf("*/*")) },
             matchContacts = { contactsPermission.launch(android.Manifest.permission.READ_CONTACTS) },
         )

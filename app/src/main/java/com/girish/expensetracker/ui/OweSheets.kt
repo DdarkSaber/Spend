@@ -102,6 +102,39 @@ internal fun TheyPaidSheet(
     }
 }
 
+/**
+ * "Who was it to?": a payment out the bank printed no name for (net banking NEFT, an account number). Pick someone from
+ * People or type any name (Mother, a friend); the payment then reads as paid to them and can be filed like any other.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NameDebitSheet(row: Row, people: List<Person>, named: Boolean, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+    val t = LocalTones.current
+    var typed by remember { mutableStateOf("") }
+    val shown = people.filter { typed.isBlank() || it.name.contains(typed, true) || it.labels.any { l -> l.contains(typed, true) } }.take(30)
+    val exact = shown.any { it.name.equals(typed.trim(), true) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
+        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                Text("Who was it to?", style = MaterialTheme.typography.headlineSmall, color = t.ink)
+                Text(
+                    "${rupeesExact(row.txn.amountPaise)} from ${row.txn.parsed.source.bank} ${row.txn.parsed.source.last4}. Type a name or pick someone; then file it as Family, Lent, your own account or anything else.",
+                    style = MaterialTheme.typography.bodyMedium, color = t.ink2,
+                )
+            }
+            item {
+                OutlinedTextField(value = typed, onValueChange = { typed = it }, label = { Text("Name (Mother, a friend…)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), colors = oweFieldColors(), shape = RoundedCornerShape(10.dp))
+            }
+            if (typed.isNotBlank() && !exact) item { PrimaryButton("Sent to “${typed.trim()}”", { onPick(typed.trim()) }) }
+            items(shown, key = { it.key }) { p ->
+                ListRow(title = p.name, subtitle = p.labels.first(), leading = { Avatar(p.name, 32.dp) }, onClick = { onPick(p.name) })
+            }
+            if (named) item { SecondaryButton("Back to what the bank printed", { onPick(null) }, Modifier.fillMaxWidth()) }
+        }
+    }
+}
+
 /** "Paid on their behalf": money in from someone else (a parent, a flatmate) that belongs to a person in People. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -78,8 +78,15 @@ object Audit {
             }
         }
         if (!banked) {
-            entry.put("moneyLike", texts.values.any { moneyLike.containsMatchIn(it) })
-            texts.forEach { (k, v) -> entry.remove(k); entry.put(k + "Len", v.length) }
+            val money = texts.values.any { moneyLike.containsMatchIn(it) }
+            entry.put("moneyLike", money)
+            // A money-like notification from an app (an email's sender or subject line) keeps its title, digits masked,
+            // so a missed bank alert can be told apart from a shop's order email; the text itself is still dropped.
+            val keep = if (money && kind == "notif") setOf("title") else emptySet()
+            texts.forEach { (k, v) ->
+                entry.remove(k)
+                if (k in keep) entry.put(k, digitRun.replace(v) { "#".repeat(it.value.length) }) else entry.put(k + "Len", v.length)
+            }
             if (kind == "sms" && !com.girish.expensetracker.core.SmsReader.isSenderHeader(sender)) entry.put("sender", "(masked)")
             entry.put("masked", true)
         } else if (texts.values.any { otp.containsMatchIn(it) }) {

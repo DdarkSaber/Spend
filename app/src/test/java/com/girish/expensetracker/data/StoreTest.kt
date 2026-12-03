@@ -47,7 +47,7 @@ class StoreTest {
         val repo = Repo(Store(context))
         val file = Archive.parse(listOf(
             """{"format":"spend-archive","v":1}""",
-            """{"t":"alert","channel":"archive:truecaller","sender":"TC-SBICRD-T","body":"Rs.1,250.00 spent on your SBI Credit Card ending 3652 at SHOP on 01/11/26.","at":1761982200000}""",
+            """{"t":"alert","channel":"archive:truecaller","sender":"TC-SBICRD-T","body":"Rs.1,250.00 spent on your SBI Credit Card ending 4321 at SHOP on 01/11/26.","at":1761982200000}""",
             """{"t":"alert","channel":"archive:truecaller","sender":"TC-HDFCBK-T","body":"Sent Rs.250.00 From HDFC Bank A/C *5185 To SHOP On 19/08/26 Ref 123456789012 Not You?","at":1755600000000}""",
             """{"t":"row","channel":"archive:gmail","bank":"HDFC","last4":"5185","type":"ACCOUNT","day":"2026-04-16","amountPaise":120015,"debit":true,"description":"UPI-SHOP"}""",
             """{"t":"alert","channel":"archive:truecaller","sender":"TC-HDFCBK-T","body":"no date"}""",
@@ -99,10 +99,10 @@ class StoreTest {
         val store = Store(context)
         store.addManual(java.time.LocalDate.of(2026, 10, 2), 30000, "Dinner", "Food", "Rakshak", null)
         val dump = store.dump()
-        assertEquals(7, dump.getInt("version"))
+        assertEquals(STORE_VERSION, dump.getInt("version"))
         store.restore(dump)
         assertEquals("Rakshak", store.manualSince(java.time.LocalDate.of(2020, 1, 1)).single().owedTo)
-        val newer = org.json.JSONObject(dump.toString()).put("version", 8)
+        val newer = org.json.JSONObject(dump.toString()).put("version", STORE_VERSION + 1)
         assertTrue(runCatching { store.restore(newer) }.exceptionOrNull() is Store.NewerBackup)
         store.close()
     }

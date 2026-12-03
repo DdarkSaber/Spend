@@ -5,8 +5,12 @@ import java.time.LocalDateTime
 /** Turns a parsed SMS into a ledger entry: what kind of money movement it is, who the other side is, and a category guess. */
 object Classifier {
 
-    private val cardBillPayees = listOf("SBI CARDS", "SBICARD", "CRED", "HDFC CREDIT CARD", "ICICI CREDIT CARD", "CREDIT CARD")
-    private val investmentPayees = listOf("GROWW", "GR0WW", "INDIAN CLEARING", "INDIANCLEARING", "ZERODHA", "UPSTOX", "BSE", "NSE CLEARING", "MUTUAL FUND", "ICCL")
+    private val cardBillPayees = listOf("SBI CARD", "SBICARD", "ICICI BANK CREDIT", "HDFC BANK CREDIT", "CRED", "HDFC CREDIT CARD", "ICICI CREDIT CARD", "CREDIT CARD")
+    private val investmentPayees = listOf("GROWW", "GR0WW", "INDIAN CLEARING", "INDIANCLEARING", "ZERODHA", "UPSTOX", "BSE", "NSE CLEARING", "MUTUAL FUND", "ICCL",
+        // Groww's company, HDFC Securities, digital gold.
+        "NEXT BILLION", "HSL SEC", "HDFC SEC", "AURAGOLD", "AURA GOLD", "SAFEGOLD")
+    /** A jewellery chit paid monthly: money the family keeps for the owner. */
+    private val chitPayees = listOf("GRT JEW", "THANGA MALI", "THANGAMALIGA", "THANGAMAYIL", "G~R~THANGA", "G R THANGA")
     private val refundWords = listOf("REFUND", "PLAYSTORE", "GOOGLE", "AMAZON", "FLIPKART", "PAYTM", "RAZORPAY", "BILLDESK")
 
     fun classify(p: ParsedSms, receivedAt: LocalDateTime, profile: Profile, payeeRules: PayeeRules = PayeeRules.EMPTY): Txn {
@@ -20,9 +24,9 @@ object Classifier {
             Txn(p, kind, type, category, receivedAt, salary)
 
         return when (p.template) {
-            Template.HDFC_UPI_SENT, Template.SBI_UPI_DEBIT, Template.DCB_UPI_DEBIT -> when {
+            Template.HDFC_UPI_SENT, Template.SBI_UPI_DEBIT, Template.DCB_UPI_DEBIT, Template.HDFC_IMPS_SENT -> when {
                 profile.isSelfName(name) || profile.isSelfVpa(name) -> txn(Kind.TRANSFER)
-                cardBillPayees.any { upper.startsWith(it) } -> txn(Kind.TRANSFER, category = "Card bill")
+                cardBillPayees.any { upper.startsWith(it) } || upper == "ICICI BANK" -> txn(Kind.TRANSFER, category = "Card bill")
                 investmentPayees.any { it in upper } -> txn(Kind.INVESTMENT_LUMPSUM, PayeeType.MERCHANT)
                 else -> spend(p, receivedAt, payeeRules)
             }
@@ -31,7 +35,11 @@ object Classifier {
                 txn(Kind.SUBSCRIPTION, PayeeType.MERCHANT)
 
             Template.HDFC_ACH_UPDATE, Template.HDFC_ACH_ALERT ->
-                if (investmentPayees.any { it in narration || it in upper }) txn(Kind.INVESTMENT_SIP, PayeeType.MERCHANT)
+                // Money sent abroad by bank transfer (foreign stocks under LRS): an investment unless the owner files it
+                // otherwise ("Abroad" spend, family). Foreign card spends (AI credits, travel) are card spends, not this.
+                if (Remittance.isRemittance(narration)) payeeRules.lookup(name)?.let { r -> Txn(p, kindFor(r.category), r.type, r.category, receivedAt) }
+                    ?: txn(Kind.INVESTMENT_LUMPSUM, PayeeType.MERCHANT, INVESTMENT)
+                else if (investmentPayees.any { it in narration || it in upper }) txn(Kind.INVESTMENT_SIP, PayeeType.MERCHANT)
                 else txn(Kind.SPEND, PayeeType.MERCHANT, "Bills & EMI")
 
             Template.HDFC_CARD_SPENT, Template.HDFC_CARD_AMOUNT_SPENT, Template.SBI_CARD_SPENT,
@@ -66,10 +74,17 @@ object Classifier {
 
             // Other banks (generic rules) and imported statement rows: same decisions as the exact layouts above.
             Template.GENERIC_DEBIT, Template.STATEMENT_DEBIT -> when {
+                // Paying a card from net banking ("IB BILLPAY DR-HDFC94-500000XXXXXX4321"): the card's bill.
+                // A family member's add-on card on the owner's statement: on the card's bill, but not the owner's own spend.
+                chitPayees.any { it in narration.uppercase() || it in upper } -> txn(Kind.SPEND, PayeeType.MERCHANT, Ledger.SAVED_FOR_ME)
+                StatementText.ADDON_MARK in narration -> txn(Kind.SPEND, PayeeType.MERCHANT, ADDON_CARD)
+                cardBillNarration.containsMatchIn(narration) -> txn(Kind.TRANSFER, category = "Card bill")
+                // GST on a remittance or transfer, SMS alert fees, IMPS charges: the bank's own charges.
+                bankCharge.containsMatchIn(narration) -> txn(Kind.SPEND, PayeeType.MERCHANT, BANK_CHARGES)
                 name.isBlank() -> txn(Kind.SPEND, PayeeType.MERCHANT, if (atm.containsMatchIn(narration)) "Cash" else "Uncategorised")
                 atm.containsMatchIn(narration) || upper == "ATM" -> txn(Kind.SPEND, PayeeType.MERCHANT, "Cash")
                 profile.isSelfName(name) || profile.isSelfVpa(name) -> txn(Kind.TRANSFER)
-                cardBillPayees.any { upper.startsWith(it) } -> txn(Kind.TRANSFER, category = "Card bill")
+                cardBillPayees.any { upper.startsWith(it) } || upper == "ICICI BANK" -> txn(Kind.TRANSFER, category = "Card bill")
                 investmentPayees.any { it in upper } -> txn(Kind.INVESTMENT_LUMPSUM, PayeeType.MERCHANT)
                 else -> spend(p, receivedAt, payeeRules)
             }
@@ -81,6 +96,8 @@ object Classifier {
             Template.GENERIC_CREDIT, Template.STATEMENT_CREDIT -> when {
                 "SALARY" in narration || "SALARY" in upper -> txn(Kind.INCOME, category = "Salary", salary = true)
                 interestWord.containsMatchIn(narration) -> txn(Kind.INCOME, category = "Money in")
+                // Dividends and other company payouts (ACH credits): income, never a refund or a friend paying back.
+                dividend.containsMatchIn(narration) -> txn(Kind.INCOME, category = "Money in")
                 name.isBlank() -> txn(Kind.INCOME, category = "Money in")
                 profile.isSelfVpa(name) || profile.isSelfName(name) -> txn(Kind.TRANSFER)
                 payeeRules.lookup(name)?.type == PayeeType.MERCHANT -> txn(Kind.REFUND, PayeeType.MERCHANT, "Refund")
@@ -101,11 +118,18 @@ object Classifier {
 
     private val atm = Regex("\\bATM\\b|WITHDRAWN|CASH WDL", RegexOption.IGNORE_CASE)
     private val interestWord = Regex("\\bINTEREST\\b", RegexOption.IGNORE_CASE)
+    private val dividend = Regex("^ACH C-|\\bF?(?:NL|INT|FINAL|INTERIM)?\\s?DIV(?:IDEND)?\\b|FNLDIV|INTDIV|FINL DIV", RegexOption.IGNORE_CASE)
+    private val cardBillNarration = Regex("BILLPAY|\\b\\d{4,6}X{4,8}\\d{4}\\b|CREDIT ?CARD|_CC\\b|\\bCC ?PAYMENT|CARD ?BILL", RegexOption.IGNORE_CASE)
+    private val bankCharge = Regex("\\b[CSI]GST\\b|ALERTCHG|\\bCHGS?\\b|\\bCHRGS?\\b|CHARGES|^IMPS P2P \\d+#", RegexOption.IGNORE_CASE)
+
+    /** Fees and taxes the bank takes (GST on a remittance, SMS alert charges): a spend of their own. */
+    const val BANK_CHARGES = "Bank charges"
+    const val ADDON_CARD = "Add-on card"
 
     private fun spend(p: ParsedSms, receivedAt: LocalDateTime, rules: PayeeRules): Txn {
         val name = p.counterparty.orEmpty()
         // A retag by the user always wins over the keyword guess ("Lent" makes it a loan, not spend).
-        rules.lookup(name)?.let { return Txn(p, if (it.category == LENT) Kind.LENT else Kind.SPEND, it.type, it.category, receivedAt) }
+        rules.lookup(name)?.let { return Txn(p, kindFor(it.category), it.type, it.category, receivedAt) }
         // Card swipes (credit, or a debit card at a shop) always pay a merchant; UPI can pay either.
         val type = if (p.source.type == SourceType.CARD || p.template == Template.DCB_CARD_SPENT) PayeeType.MERCHANT else PayeeGuess.type(name)
         val category = PayeeGuess.category(name) ?: if (type == PayeeType.PERSON) "People" else "Uncategorised"
@@ -126,6 +150,23 @@ object Classifier {
 
     /** The category that turns a payment to a person into a loan they will pay back. */
     const val LENT = "Lent"
+
+    /** Filed by the owner as an investment (stocks, remittance to a broker): counted in the month, not in daily spend. */
+    const val INVESTMENT = "Investment"
+
+    /** Filed by the owner as their own money moved (to their other account, a deposit): never spend. */
+    const val TRANSFER = "Transfer"
+
+    /** The categories a payment can be filed under that change what kind of money movement it is. */
+    val KIND_CATEGORIES = listOf(LENT, INVESTMENT, TRANSFER)
+
+    /** What kind a payment the owner filed under [category] is: a loan, an investment, a transfer, or else a spend. */
+    fun kindFor(category: String): Kind = when (category) {
+        LENT -> Kind.LENT
+        INVESTMENT -> Kind.INVESTMENT_LUMPSUM
+        TRANSFER -> Kind.TRANSFER
+        else -> Kind.SPEND
+    }
 }
 
 /** Remembered retags: payee name -> (type, category). */
@@ -149,7 +190,9 @@ object PayeeGuess {
 
     private val companyWords = listOf("PVT", "PRIVATE", "LTD", "LIMITED", "TECHNOLOGIES", "TECHNO", "CORP", "CORPORATION", "LLP", "INDIA", "SERVICES", "ENTERPRISES",
         // Shops that name themselves by trade rather than goods.
-        "AGENCY", "AGENCIES", "INDUSTRIES", "TRADERS", "TRADING", "CO", "COUNTER", "SHOP", "BANK", "SOLAR", "POWER", "DOTPE")
+        "AGENCY", "AGENCIES", "INDUSTRIES", "TRADERS", "TRADING", "CO", "COUNTER", "SHOP", "BANK", "SOLAR", "POWER", "DOTPE",
+        // Places and card terminals ("ASHA SWEET CENTER", "ISMDPL 2W POS 1"): no person is called this.
+        "CENTER", "CENTRE", "POS", "OUTLET", "EMPORIUM", "DEPOT", "SHOPPE", "GALLERY")
 
     // keyword -> category; first match wins, so brands come before generic words.
     // Words of 5+ letters match inside a name ("ETERNALLIMITED"); shorter ones must be whole words ("TEA" not "TEAM").
@@ -205,7 +248,9 @@ object PayeeGuess {
         group("Food", "RESTAURANT", "HOTEL", "DHABA", "BAKERY", "BAKE", "BREAD", "CAFE", "KITCHEN", "FOODS", "FOOD", "SWEETS", "JUICE",
             "FRUIT", "TEA", "COFFEE", "CHAI", "MESS", "CANTEEN", "EATERY", "GRILL", "BISTRO", "BREW", "BAR", "PUB", "MOMO", "MOMOS",
             "DOSA", "TIFFIN", "BHAVAN", "DARSHINI", "BIRYANI", "BBQ", "BARBEQUE", "PALACE", "SZECHUAN", "DRAGON", "CHINESE",
-            "PIZZERIA", "BURGER", "SHAKE", "ICE CREAM", "CREAMERY", "CATERING", "CATERERS", "CATRING", "BHAWAN") +
+            "PIZZERIA", "BURGER", "SHAKE", "ICE CREAM", "CREAMERY", "CATERING", "CATERERS", "CATRING", "BHAWAN",
+            // "SWEET" alone is also a name (Sweety): only with the shop word.
+            "SWEET CENTER", "SWEET CENTRE", "SWEET STALL", "SWEET SHOP", "SWEET HOUSE") +
         group("Groceries", "STORES", "STORE", "MART", "SUPER", "FRESH")
 
     private val honorific = Regex("^(MR|MRS|MS|DR|SMT|SHRI)\\.?\\s", RegexOption.IGNORE_CASE)

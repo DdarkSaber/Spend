@@ -17,6 +17,8 @@ object UnusualSpend {
     fun foreignCharge(bank: String, body: String, at: LocalDateTime): Unusual? {
         val m = foreign.find(body) ?: return null
         if (!spentWords.containsMatchIn(body)) return null
+        // A remittance quotes the rate and debits rupees ("INR 1,88,900 debited ... USD2000.0@94.45"): already counted.
+        if (Remittance.isRemittance(body)) return null
         return Unusual("fx|${at.toLocalDate()}|${m.value}", "Foreign charge: ${m.groupValues[1].uppercase()} ${m.groupValues[2]}",
             "On your $bank card or account. Check it's yours; the rupee amount appears on the statement.", at.toLocalDate())
     }
@@ -62,7 +64,7 @@ object Savings {
     /** Months (newest last) that had a salary credit; months with no salary are left out rather than shown as -100%. */
     fun months(txns: List<Txn>, cycles: List<ClosedRange<LocalDate>>): List<SavingsMonth> = cycles.sortedBy { it.start }.mapNotNull { r ->
         val salary = Ledger.salariesFor(txns, r).sumOf { it.amountPaise }
-        if (salary <= 0) null else SavingsMonth(r.start, salary, txns.filter { it.day in r }.sumOf(Ledger::monthAmount))
+        if (salary <= 0) null else SavingsMonth(r.start, salary, txns.filter { it.day in r }.sumOf { Ledger.ownAmount(it) + Ledger.familyAmount(it) })
     }
 }
 

@@ -62,13 +62,7 @@ internal fun AlertAppsSheet(apps: List<Repo.AlertApp>, accessOn: Boolean, onDism
                 trailing = { TextButton(onClick = { openNotificationAccess(context) }) { Text(if (accessOn) "Settings" else "Turn on", color = t.accent) } },
             )
             val hiddenAt = remember { runCatching { (context.applicationContext as com.girish.expensetracker.SpendApp).repo.store.setting(com.girish.expensetracker.data.KEY_SENSITIVE_HIDDEN_AT)?.toLongOrNull() }.getOrNull() }
-            val granted = remember {
-                runCatching {
-                    context.checkSelfPermission("android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED ||
-                        context.getSystemService(android.app.AppOpsManager::class.java)
-                            .unsafeCheckOpNoThrow("android:receive_sensitive_notifications", android.os.Process.myUid(), context.packageName) == android.app.AppOpsManager.MODE_ALLOWED
-                }.getOrDefault(false)
-            }
+            val granted = remember { sensitiveAlertsGranted(context) }
             val hiddenDay = hiddenAt?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm")) }
             ListRow(
                 "Sensitive alerts",
@@ -109,3 +103,14 @@ internal fun AlertAppsSheet(apps: List<Repo.AlertApp>, accessOn: Boolean, onDism
         }
     }
 }
+
+/** Android 15+ hides "sensitive" notification text (OTPs, often whole bank emails) unless this app op is allowed. */
+internal fun sensitiveAlertsGranted(context: android.content.Context): Boolean = runCatching {
+    context.checkSelfPermission("android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+        context.getSystemService(android.app.AppOpsManager::class.java)
+            .unsafeCheckOpNoThrow("android:receive_sensitive_notifications", android.os.Process.myUid(), context.packageName) == android.app.AppOpsManager.MODE_ALLOWED
+}.getOrDefault(false)
+
+/** Android hid a bank alert's text in the last two weeks and the app op is still not allowed. */
+internal fun sensitiveAlertsBlocked(context: android.content.Context, hiddenAt: Long?): Boolean =
+    hiddenAt != null && System.currentTimeMillis() - hiddenAt < 14L * 24 * 3600 * 1000 && !sensitiveAlertsGranted(context)

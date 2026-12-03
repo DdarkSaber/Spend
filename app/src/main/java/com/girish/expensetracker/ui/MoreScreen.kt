@@ -82,6 +82,7 @@ internal class MoreActions(
     val editCardGroup: (com.girish.expensetracker.core.CardHealth) -> Unit = {},
     val askCardGroupsAgain: (String) -> Unit = {},
     val alertApps: () -> Unit = {},
+    val imports: () -> Unit = {},
     val debugBundle: () -> Unit = {},
     val matchContacts: () -> Unit = {},
     val hidden: () -> Unit = {},
@@ -199,7 +200,9 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
                 Hairline()
                 Action(Icons.Outlined.History, "Import history file", "One-time history export (.jsonl)", actions.importHistory)
                 Hairline()
-                Action(Icons.Outlined.UploadFile, "Import bank statement (CSV)", "History from before the app", actions.importStatement)
+                Action(Icons.Outlined.UploadFile, "Import bank statement", "PDF or CSV: fills in what alerts missed", actions.importStatement)
+                Hairline()
+                Action(Icons.Outlined.History, "Imported statements", "See each import, remove a wrong one", actions.imports)
                 Hairline()
                 Action(Icons.Outlined.FileDownload, "Export CSV", "Saves to Download/Spend", actions.exportCsv)
             }

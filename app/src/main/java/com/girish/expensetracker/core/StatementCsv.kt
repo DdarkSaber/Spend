@@ -75,8 +75,18 @@ object StatementCsv {
     private val transferName = Regex("^(?:NEFT|IMPS|RTGS)\\s*(?:CR|DR)?-?(?:[A-Z0-9]+-)?([A-Z][A-Z .&]+?)(?:-|$)", RegexOption.IGNORE_CASE)
 
     /** The other side from a statement narration: "UPI-DOMINOS PIZZA-dominos@ybl-600..." -> "DOMINOS PIZZA". */
+    // SBI ends each row with its branch ("0000000000001 AT 10001 MAIN ROAD"): never the payee.
+    private val sbiBranch = Regex("\\s*\\b\\d{10,}\\s+AT\\s+\\d{3,6}\\s+[A-Z .]+[\\s-]*$", RegexOption.IGNORE_CASE)
+    /** SBI: "WDL TFR UPI/DR/600000000101/ASHA R/HDFC/..." and "IMPS/600000000103/HDFC- xx120-RAVI K/Transfer". */
+    private val sbiUpi = Regex("UPI/(?:DR|CR)/\\d+/([^/]+)/", RegexOption.IGNORE_CASE)
+    private val sbiImps = Regex("IMPS/\\d+/[A-Z]+-\\s*xx\\d+-([^/]+)/", RegexOption.IGNORE_CASE)
+    private val sbiPrefix = Regex("^(?:WDL|DEP) TFR\\s+(?:INB\\s+)?", RegexOption.IGNORE_CASE)
+
     fun payee(description: String, debit: Boolean): String? {
-        val d = description.trim()
+        val d = description.trim().replace(sbiBranch, "").trim()
+        sbiUpi.find(d)?.let { return it.groupValues[1].trim() }
+        sbiImps.find(d)?.let { return it.groupValues[1].trim() }
+        if (sbiPrefix.containsMatchIn(d)) return d.replace(sbiPrefix, "").take(40).trim().ifBlank { null }
         hyphenUpi.find(d)?.let { return it.groupValues[1].trim() }
         transferName.find(d)?.let { return it.groupValues[1].trim() }
         return Generic.counterparty(d, if (debit) Direction.DEBIT else Direction.CREDIT) ?: d.take(40).ifBlank { null }

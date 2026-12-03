@@ -80,8 +80,8 @@ class DedupeLevelsTest {
     }
 
     @Test fun copyOnAnotherChannelWithinADayIsOneAndSmsWins() {
-        val sms = A("VM-SBICRD-S", "Rs.1,250.00 spent on your SBI Credit Card ending 3652 at SHOP on 01/11/26.", 30 * min, "sms")
-        val notif = A("NT-SBICRD-T", "  rs.1,250.00 spent on your SBI Credit Card ending 3652\nat SHOP on 01/11/26. ", 0, "notif:com.truecaller")
+        val sms = A("VM-SBICRD-S", "Rs.1,250.00 spent on your SBI Credit Card ending 4321 at SHOP on 01/11/26.", 30 * min, "sms")
+        val notif = A("NT-SBICRD-T", "  rs.1,250.00 spent on your SBI Credit Card ending 4321\nat SHOP on 01/11/26. ", 0, "notif:com.truecaller")
         assertEquals(listOf(sms), keep(notif, sms))
         val archive = A("TC-SBICRD-T", sms.body, 40 * min, "archive:truecaller")
         assertEquals(listOf(sms), keep(notif, sms, archive))

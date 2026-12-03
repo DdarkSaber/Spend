@@ -54,7 +54,7 @@ class TxnCardTest {
         assertEquals("NT-SBICRD-T", sender)
         assertTrue(NotifGate.check(sender, body, profile).pass)
         // Two SBI cards: not assigned until the owner says which ("Which card was it?").
-        val two = Profile(emptySet(), setOf(Source("SBI", "4415", SourceType.CARD), Source("SBI", "3652", SourceType.CARD)), emptySet(), emptySet())
+        val two = Profile(emptySet(), setOf(Source("SBI", "4415", SourceType.CARD), Source("SBI", "4321", SourceType.CARD)), emptySet(), emptySet())
         val p = (SmsReader.read(sender, body, two) as ReadResult.Parsed).parsed
         assertEquals(Source("SBI", UNASSIGNED, SourceType.CARD), p.source)
         assertEquals(145514L, p.amountPaise)

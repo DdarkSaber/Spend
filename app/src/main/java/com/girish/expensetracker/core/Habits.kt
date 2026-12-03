@@ -78,12 +78,13 @@ object Forecasts {
         val paidKeys = fixedPaid.mapNotNull { fixedOf(it)?.key }.toSet()
         val toCome = fixed.filter { it.key !in paidKeys }
         // Everyday spending: what's left after fixed costs and lump-sum investments (those don't repeat by the day).
-        val everyday = inCycle.filter { fixedOf(it) == null && it.kind != Kind.INVESTMENT_LUMPSUM }.sumOf(Ledger::monthAmount).coerceAtLeast(0)
+        val everyday = inCycle.filter { fixedOf(it) == null && it.kind != Kind.INVESTMENT_LUMPSUM }.sumOf(Ledger::ownAmount).coerceAtLeast(0)
         val elapsed = (ChronoUnit.DAYS.between(cycleStart, today) + 1).toInt().coerceAtLeast(1)
         val left = ChronoUnit.DAYS.between(today, end).toInt().coerceAtLeast(0)
         val perDay = everyday / elapsed
-        val lumps = inCycle.filter { it.kind == Kind.INVESTMENT_LUMPSUM }.sumOf(Ledger::monthAmount)
-        val fixedPaidSum = fixedPaid.sumOf(Ledger::monthAmount)
+        // The forecast is of the owner's own spend: investments and money to family are not in it.
+        val lumps = 0L
+        val fixedPaidSum = fixedPaid.sumOf(Ledger::ownAmount)
         return Forecast(
             totalPaise = fixedPaidSum + toCome.sumOf { it.typicalPaise } + everyday + perDay * left + lumps,
             fixedPaise = fixedPaidSum + toCome.sumOf { it.typicalPaise },

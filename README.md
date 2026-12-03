@@ -16,11 +16,25 @@ No sign-up · no bank login · no internet permission · everything stays on the
 
 ## Download
 
-1. Get **`Spend-v1.0.0.apk`** from [Releases](../../releases/latest)
+1. Get **`Spend-v2.0.0.apk`** from [Releases](../../releases/latest)
 2. Android 12 or newer; allow "Install unknown apps" when asked
 3. Open it, tap **Grant permissions**. Your last 120 days of bank SMS are read once
 
 > SMS greyed out? Android restricts it for apps outside the Play Store: **App info → ⋮ → Allow restricted settings**, then grant again.
+
+---
+
+## New in 2.0
+
+| | |
+|---|---|
+| 🧭 **Month, redesigned** | One glance: your spend with a category donut, *where the money went*, and tappable blocks for Family, Saved, Cards, Regular and Trends |
+| 🙋 **Only your spend** | Money sent home, add-on card spends and investments are kept apart, so Spent, per day, budgets and the notification show what *you* spent |
+| 👪 **Family purposes** | Home, Saved for me (FD, jewellery chit), Gift, Medical, Add-on card, each with its own total |
+| 📄 **Statement PDFs** | Import several card or bank statement PDFs at once; each sheet names its file. The statement's total due beats a stale SMS, and add-on card rows are marked apart |
+| 🗂️ **Imported statements** | See every import and take one back out |
+| 🌍 **Abroad** | Bank remittances count as investments by default; foreign card charges stay spend |
+| 🧾 **Debug bundle** | More → Export debug bundle saves straight to Downloads (for bug reports; the data stays yours) |
 
 ---
 
@@ -31,7 +45,7 @@ No sign-up · no bank login · no internet permission · everything stays on the
 | | |
 |---|---|
 | 🔔 **Always-on notification** | Today and salary-month totals, updated the moment a bank SMS lands |
-| 📅 **Day, month, year** | Calendar, category donut, pace vs last month, 12-month view |
+| 📅 **Day, month, year** | Calendar, category donut, pace vs last month, 12-month view, tappable month blocks |
 | 💰 **Salary month** | Runs salary to salary; savings rate per month |
 | 🧹 **No double counting** | Card bills, transfers between your own accounts and repeated SMS are left out |
 | 🔍 **Search & tags** | Find by payee, amount, card or tag; tag any payment ("office", "gift") |
@@ -86,9 +100,13 @@ Card issuers report your balance to the credit bureaus (CIBIL, Experian…) on t
 
 <sub>All screenshots use the built-in demo data. No real accounts, names or amounts.</sub>
 
-| Home | Month · Trends | Month · Recurring |
+| Home | Month | Month · blocks |
 |:-:|:-:|:-:|
-| <img src="docs/screenshots/home.png" width="240" alt="Home with Worth a look" /> | <img src="docs/screenshots/trends.png" width="240" alt="Four months and savings rate" /> | <img src="docs/screenshots/recurring.png" width="240" alt="Subscriptions, EMIs, investments" /> |
+| <img src="docs/screenshots/home.png" width="240" alt="Home with Worth a look" /> | <img src="docs/screenshots/month.png" width="240" alt="Your spend with category donut" /> | <img src="docs/screenshots/blocks.png" width="240" alt="Family, Saved, Cards, Regular and Trends blocks" /> |
+
+| Trends | Cards & accounts | People |
+|:-:|:-:|:-:|
+| <img src="docs/screenshots/trends.png" width="240" alt="Last four months by category" /> | <img src="docs/screenshots/cards.png" width="240" alt="Cards and accounts" /> | <img src="docs/screenshots/people.png" width="240" alt="People you paid" /> |
 
 | Card utilisation | Budgets | Owed to you |
 |:-:|:-:|:-:|
@@ -161,7 +179,7 @@ Requirements: Android Studio (JDK 17+), Android SDK 37.
 ```bash
 git clone https://github.com/DdarkSaber/Spend.git
 cd Spend
-./gradlew testDebugUnitTest   # 116 tests
+./gradlew testDebugUnitTest   # 309 tests
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/
 ```
 

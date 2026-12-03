@@ -257,8 +257,8 @@ class BudgetAndSubscriptionTest {
             (0 until 10).map { spend(start.plusDays(it.toLong()).toString(), 1_000, "SWIGGY") }
         val total = Budgets.lines(txns, start, start.plusDays(9), 40_000_00L, mapOf("Food" to 20_000_00L))
         val all = total.first { it.category == null }
-        assertEquals(20_000_00L, all.spentPaise)
-        assertEquals(10_000_00L + 30 * 1_000_00L, all.projectedPaise) // SIP once, food 1k/day x 30 days
+        assertEquals(10_000_00L, all.spentPaise) // own spend: the SIP is saved, not spent
+        assertEquals(30 * 1_000_00L, all.projectedPaise) // food 1k/day x 30 days
         val food = total.first { it.category == "Food" }
         assertTrue(food.overPace)
         assertEquals("pace|Food|$start", Alerts.budgets(listOf(food), start) { "$it" }.single().key)

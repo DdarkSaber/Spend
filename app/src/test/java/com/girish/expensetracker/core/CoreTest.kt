@@ -3,6 +3,7 @@ package com.girish.expensetracker.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -439,5 +440,49 @@ class RecurringCardChargeTest {
         val out = Dedupe.apply(listOf(a, b))
         assertEquals(1, out.size)
         assertEquals(Kind.SUBSCRIPTION, out[0].kind)
+    }
+}
+
+class OwnSpendTest {
+
+    private fun pay(day: String, rs: Int, who: String) =
+        Classifier.classify(
+            ParsedSms(Template.HDFC_UPI_SENT, Direction.DEBIT, rs * 100L, HDFC_AC, who, LocalDate.parse(day), "r$day$rs", null),
+            LocalDate.parse(day).atTime(12, 0), PROFILE,
+        )
+
+    @Test fun familyAndInvestmentsAreNotOwnSpendAndTheLargestPurchaseIsAShop() {
+        val shop = pay("2026-11-05", 4000, "Blinkit")
+        val home = pay("2026-11-06", 20000, "Mother").copy(category = "Family")
+        val addOn = pay("2026-11-07", 1500, "Zomato").copy(category = "Add-on card")
+        val lump = pay("2026-11-08", 50000, "Groww").copy(kind = Kind.INVESTMENT_LUMPSUM, category = "Investment")
+        val r = MonthReports.of(listOf(shop, home, addOn, lump), LocalDate.of(2026, 11, 1)..LocalDate.of(2026, 11, 10), null, running = false)
+        assertEquals(4000_00L, r.own)
+        assertEquals(21500_00L, r.family)
+        assertEquals(50000_00L, r.invested)
+        assertEquals(shop, r.largestPurchase)
+        assertEquals(400_00L, r.perDay)
+    }
+}
+
+class CardSummaryTest {
+    @Test fun aBalancedPdfBillBeatsAnOldSmsBill() {
+        val sms = CardStatement("ICICI", "1234", LocalDate.of(2026, 11, 5), 307_00L, null, LocalDate.of(2026, 11, 23))
+        val pdf = CardStatement("ICICI", "1234", LocalDate.of(2026, 11, 4), 0L, null, LocalDate.of(2026, 11, 22), fromPdf = true)
+        assertEquals(pdf, listOf(sms, pdf).maxByOrNull { it.statementDate.plusDays(if (it.fromPdf) 3 else 0) })
+    }
+}
+
+class StatementPayeeTest {
+    @Test fun sbiRowsNameThePayeeNotTheBranch() {
+        assertEquals("ASHA R", StatementCsv.payee("WDL TFR UPI/DR/600000000101/ASHA R/HDFC/asha.r/UPI 0000000000001 AT 10001 MAIN ROAD - ", true))
+        assertEquals("Ravi k", StatementCsv.payee("WDL TFR IMPS/600000000102/HDFC- xx999-Ravi k/Transfer 0000000000002 AT 10001 MAIN ROAD - ", true))
+    }
+
+    @Test fun theBanksShortFormOfTheOwnersNameIsSelf() {
+        val p = Profile(emptySet(), emptySet(), setOf("Ravi Kumar M P"), emptySet())
+        assertTrue(p.isSelfName("RAVI K"))
+        assertFalse(p.isSelfName("GIRISH S"))
+        assertFalse(p.isSelfName("ARUNK U"))
     }
 }

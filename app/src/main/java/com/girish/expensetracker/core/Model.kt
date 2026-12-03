@@ -34,6 +34,8 @@ enum class Template {
     ICICI_CARD_PAYMENT,
     HDFC_CARD_WITHDRAWAL,
     HDFC_SMARTPAY_BILL,
+    /** IMPS/NEFT/RTGS to an account number (SMS or email); the narration holds the rail. */
+    HDFC_IMPS_SENT,
     // Any other bank, read by the generic phrasing rules (see Generic in SmsReader).
     GENERIC_DEBIT,
     GENERIC_CREDIT,
@@ -130,7 +132,15 @@ data class Profile(
     private val selfVpaKeys by lazy { selfVpas.map { it.lowercase() }.toSet() }
     private val selfVpaBases by lazy { selfVpas.map { vpaBase(it.lowercase()) }.toSet() }
 
-    fun isSelfName(name: String): Boolean = normalizeName(name) in selfNameKeys
+    /** Also the bank's short form: "RAVI K" for "Ravi Kumar M P" (first name, then the start of the next). */
+    fun isSelfName(name: String): Boolean {
+        val n = normalizeName(name)
+        if (n in selfNameKeys) return true
+        fun words(s: String) = s.lowercase().split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+        val c = words(name)
+        if (c.size != 2) return false
+        return selfNames.any { k -> val o = words(k); o.size >= 2 && o[0] == c[0] && o[1].startsWith(c[1]) }
+    }
 
     /** "name2007-1@okhdfcbank" counts as self when "name2007@oksbi" (or just "name2007") is listed. */
     fun isSelfVpa(vpa: String): Boolean {
@@ -147,4 +157,9 @@ private fun vpaBase(vpa: String): String = vpa.substringBefore('@').replace(Rege
 fun normalizeName(name: String): String = name.uppercase().filter { it in 'A'..'Z' }
 
 /** Key for remembered retags: a UPI ID keeps its digits ("9876543210@ybl" must not match every @ybl), names use [normalizeName]. */
-fun ruleKey(label: String): String = if ('@' in label) label.trim().lowercase() else normalizeName(label)
+fun ruleKey(label: String): String = when {
+    '@' in label -> label.trim().lowercase()
+    // "A/c 2703" (a transfer to an account number): the digits are the payee.
+    PayeeBook.digitsOf(label) != null -> "ac:" + PayeeBook.digitsOf(label)
+    else -> normalizeName(label)
+}

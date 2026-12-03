@@ -61,11 +61,13 @@ internal fun MonthScreen(
     onRent: (com.girish.expensetracker.core.RentCandidate, Boolean) -> Unit = { _, _ -> },
     onSalary: (java.time.LocalDate) -> Unit = {},
     onShop: (String) -> Unit = {},
+    onCards: () -> Unit = {},
     onRow: (Row) -> Unit,
 ) {
     val t = LocalTones.current
-    var withInvestments by remember { mutableStateOf(true) }
-    var view by remember { mutableStateOf(0) } // 0 overview, 1 trends, 2 recurring
+    var withInvestments by remember { mutableStateOf(false) }
+    var view by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(MonthPage.BLOCKS) } // the blocks, or the page one of them opened
+    androidx.activity.compose.BackHandler(enabled = view != MonthPage.BLOCKS) { view = MonthPage.BLOCKS }
     var selected by remember { mutableStateOf<String?>(null) }
     var openCat by remember { mutableStateOf<String?>(null) }
 
@@ -75,12 +77,12 @@ internal fun MonthScreen(
         val first = snap.txns.minOfOrNull { it.day }
         Ledger.cyclesSince(snap.today, snap.txns, first).ifEmpty { listOf(snap.cycleStart..snap.today) }
     }
-    var monthIndex by remember(snap) { mutableStateOf(0) }
+    var monthIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) } // kept across reloads (tagging a payment)
     val range = months[monthIndex.coerceIn(0, months.lastIndex)]
     val report = remember(snap, range) { MonthReports.of(snap.txns, range, months.getOrNull(monthIndex + 1), running = monthIndex == 0) }
     fun showMonth(i: Int) { monthIndex = i.coerceIn(0, months.lastIndex); selected = null; openCat = null }
 
-    val shown = report.byCategory.filterKeys { withInvestments || it != "Investment" }
+    val shown = report.byCategory.filterKeys { withInvestments || it !in NOT_MINE }
     val slices = shown.filterValues { it > 0 }.toList().sortedByDescending { it.second }
     val gross = slices.sumOf { it.second }
     val negatives = shown.filterValues { it < 0 }
@@ -94,17 +96,19 @@ internal fun MonthScreen(
     androidx.compose.runtime.LaunchedEffect(view) { list.scrollToItem(0) }
 
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { ScreenTitle("Month", range.start.format(monthYearLong)) }
-        item { Segmented(listOf("Overview", "Trends", "Recurring"), view, { view = it }) }
-        if (view == 0) {
+        if (view == MonthPage.BLOCKS) {
+            item { ScreenTitle("Month", range.start.format(monthYearLong)) }
             item { MonthSwitcher(range, running, canBack = monthIndex < months.lastIndex, onBack = { showMonth(monthIndex + 1) }, onNext = { showMonth(monthIndex - 1) }) }
-            // The same summary for every month, salary included; the running month adds its budget and pace.
-            item {
-                MonthSummary(report, running, onPlace = { name ->
-                    val key = com.girish.expensetracker.core.Shops.keyOf(snap.txns, name)
-                    if (shops.any { it.key == key }) onShop(key)
-                })
-            }
+            val six = months.take(6).reversed().map { m -> m.start to snap.txns.filter { it.day in m }.sumOf(Ledger::ownAmount) }
+            monthBlocks(snap, report, six, onOpen = { view = it }, onCards = onCards)
+        } else item {
+            val titles = mapOf(MonthPage.SPEND to "Your spend", MonthPage.TRENDS to "Trends", MonthPage.REGULAR to "Regular payments",
+                MonthPage.FAMILY to "Family", MonthPage.WEALTH to "Saved & invested")
+            PageBack(titles[view].orEmpty(), range.start.format(monthYearLong), onBack = { view = MonthPage.BLOCKS })
+        }
+        if (view == MonthPage.FAMILY) familyPage(snap, range, isNew, onRow)
+        if (view == MonthPage.WEALTH) wealthPage(snap, report, isNew, onRow)
+        if (view == 0) {
             item { MonthSalaries(snap, range, onSalary) }
             if (running) {
                 item { ForecastPanel(snap.forecast) }
@@ -116,12 +120,25 @@ internal fun MonthScreen(
                 Panel {
                     PanelHeader("Categories", chevron = true) {
                         RoundIcon(
-                            Icons.Outlined.Payments, if (withInvestments) "Hide investments" else "Show investments",
+                            Icons.Outlined.Payments, if (withInvestments) "My spend only" else "Show all",
                             { withInvestments = !withInvestments; selected = null }, active = withInvestments, size = 36.dp,
                         )
                     }
                     RollingAmount(total, MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700), fontFeatureSettings = "tnum"), t.ink)
-                    Text(if (withInvestments) "including investments" else "excluding investments", style = MaterialTheme.typography.bodySmall, color = t.ink2)
+                    // Said in words, with the amount, so spend without Groww / remittances is one tap and easy to find.
+                    val invested = report.byCategory.filterKeys { it in NOT_MINE }.values.sum()
+                    val notMineSaid = NOT_MINE.mapNotNull { c -> report.byCategory[c]?.takeIf { it > 0 }?.let { "${rupees(it)} ${if (c == "Investment") "invested" else c.lowercase()}" } }.joinToString(", ")
+                    if (invested > 0) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                        Text(
+                            if (withInvestments) "Includes $notMineSaid" else "Leaves out $notMineSaid",
+                            style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.weight(1f),
+                        )
+                        androidx.compose.material3.FilterChip(
+                            selected = !withInvestments, onClick = { withInvestments = !withInvestments; selected = null },
+                            label = { Text(if (withInvestments) "My spend only" else "Show all") },
+                            colors = chipColors(), border = chipBorder(!withInvestments),
+                        )
+                    } else Text("All of it is your own spend this month", style = MaterialTheme.typography.bodySmall, color = t.ink2)
                     DonutChart(ring, total, selected) { selected = it }
                     if (slices.isEmpty()) Text(if (running) "Nothing spent yet this month." else "Nothing spent in this month.", style = MaterialTheme.typography.bodyMedium, color = t.ink2)
                     slices.forEachIndexed { k, (cat, amt) ->
@@ -189,7 +206,7 @@ internal fun MonthScreen(
         }
         if (view == 1) {
             // Trends bars are oldest-left; "open" jumps Overview to that month.
-            item { MonthsBars(snap, withInvestments, isNew, onRow, onOpenMonth = { start -> months.indexOfFirst { it.start == start }.takeIf { it >= 0 }?.let { showMonth(it); view = 0 } }) }
+            item { MonthsBars(snap, withInvestments, isNew, onRow, onOpenMonth = { start -> months.indexOfFirst { it.start == start }.takeIf { it >= 0 }?.let { showMonth(it); view = MonthPage.BLOCKS } }) }
             item { SalaryHistory(snap, onSalary) }
             item { SavingsPanel(snap.savings) }
             item { YearPanel(snap) }
@@ -293,20 +310,25 @@ private fun MonthSwitcher(range: ClosedRange<java.time.LocalDate>, running: Bool
 @Composable
 private fun MonthSummary(r: com.girish.expensetracker.core.MonthReport, running: Boolean, onPlace: (String) -> Unit = {}) {
     val t = LocalTones.current
-    val diff = r.total - r.totalBefore
-    val hasSalary = r.salaryPaise > 0
+    // Own spend only: money to family and investments have their own tiles, so a transfer home is never "spent".
+    val diff = r.own - r.ownBefore
+    val hasIn = r.moneyIn > 0
     StatGrid(
         listOf(
-            Stat("Spent", rupees(r.total), sub = if (r.totalBefore > 0) "vs ${rupees(r.totalBefore)} before" else null,
-                up = if (r.totalBefore > 0) diff > 0 else null, highlight = true),
-            Stat("Salary", if (hasSalary) rupees(r.salaryPaise) else "–", sub = r.salaryDay?.let { "credited ${it.format(dayMonth)}" } ?: "none this month"),
-            if (hasSalary) Stat(if (running) "Left" else "Saved", rupees(r.salaryPaise - r.total), sub = "${((r.savingsRate ?: 0.0) * 100).toInt()}% of salary")
-            else Stat(if (running) "Left" else "Saved", "–", sub = "needs a salary"),
-            Stat("Per day", rupees(r.perDay), sub = "over ${count(r.days, "day")}"),
-            r.biggestDay?.let { (d, v) -> Stat("Biggest day", rupees(v), sub = d.format(dayMonth)) } ?: Stat("Biggest day", "–"),
-            Stat("Payments", "${r.payments}", sub = "money out"),
+            Stat("Your spend", rupees(r.own), sub = if (r.ownBefore > 0) "vs ${rupees(r.ownBefore)} before" else null,
+                up = if (r.ownBefore > 0) diff > 0 else null, highlight = true),
+            Stat("Money in", if (hasIn) rupees(r.moneyIn) else "–", sub = r.salaryDay?.let { "salary ${it.format(dayMonth)}" } ?: if (hasIn) "income" else "none this month"),
+            if (hasIn) Stat(if (running) "Left" else "Saved", rupees(r.saved), sub = "${(r.saved * 100 / r.moneyIn).toInt()}% of money in")
+            else Stat(if (running) "Left" else "Saved", "–", sub = "needs money in"),
+            Stat("Per day", rupees(r.perDay), sub = "your spend, ${count(r.days, "day")}"),
+            Stat("Family", if (r.family > 0) rupees(r.family) else "–", sub = "sent home, add-on cards"),
+            Stat("Invested", if (r.invested > 0) rupees(r.invested) else "–", sub = "SIPs, lump sums"),
         ),
     )
+    r.largestPurchase?.let { lp ->
+        Text("Largest purchase: ${rupees(Ledger.ownAmount(lp))}" + (lp.parsed.counterparty?.let { " at $it" } ?: "") + " · ${lp.day.format(dayMonth)}",
+            style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+    }
     if (r.topPlaces.isNotEmpty()) {
         Gap(4.dp)
         Panel(padding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp)) {

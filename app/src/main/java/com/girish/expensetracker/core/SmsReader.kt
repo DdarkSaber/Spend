@@ -104,6 +104,8 @@ object SmsReader {
         "overdue", "over due", "past due", "minimum due", "min due", "minimum amount due", "min. amount due", "total amount due",
         "amount due", "not been received", "not received your payment", "not been paid", "unpaid", "late payment", "late fee",
         "pay now", "payment is due", "payment due", "due date", "is due on", "is due by", "kindly pay", "please pay",
+        // Truecaller rebuilds a card's bill reminder as a spend "at BILL DUE ON 21ST DEC".
+        "at bill due", "bill due on",
     )
 
     private val looksTransactional = Regex(
@@ -111,6 +113,12 @@ object SmsReader {
             "|(?:debited|credited|spent|sent|deducted|received|paid|withdrawn|refund|reversed).*?(?:rs\\.?|inr)\\s?[\\d,]+",
         RegexOption.IGNORE_CASE,
     )
+
+    private val emailFooter = Regex(
+        "Did you know\\??|For more details on|To unsubscribe|This is a system[- ]generated|Please do not reply|©|\\(c\\) HDFC|Click here|Available Balance",
+        RegexOption.IGNORE_CASE,
+    )
+    private val amountWord = Regex("(?:rs\\.?|inr|₹)\\s?[\\d,]+", RegexOption.IGNORE_CASE)
 
     private val emailSentence = Regex("Rs\\.?\\s?[\\d,.]+ spent on your SBI Credit Card ending", RegexOption.IGNORE_CASE)
 
@@ -123,7 +131,11 @@ object SmsReader {
 
         var text = body.replace(Regex("\\s+"), " ").trim()
         // A bank email read from its notification starts with the subject and a greeting: read from the sentence itself.
-        if (sender.startsWith("NT-")) emailSentence.find(text)?.let { text = text.substring(it.range.first) }
+        if (sender.startsWith("NT-")) {
+            emailSentence.find(text)?.let { text = text.substring(it.range.first) }
+            // ...and ends with a marketing footer ("Did you know? ... click here"), which must not make the alert an offer.
+            emailFooter.find(text)?.let { f -> if (amountWord.containsMatchIn(text.substring(0, f.range.first))) text = text.substring(0, f.range.first).trim() }
+        }
         val lower = text.lowercase()
         if (informationalPhrases.any { it in lower }) return ReadResult.Informational
 
@@ -179,6 +191,21 @@ internal object Layouts {
         // UPDATE: INR 5,000.00 debited from HDFC Bank XX1234 on 02-OCT-26. Info: ACH D- GROWW INVEST TECH PR-XXXX. Avl bal:INR ...
         Layout(Regex("^UPDATE: INR $AMT debited from HDFC Bank XX(\\d{4}) on (\\d{2}-[A-Z]{3}-\\d{2})\\. Info: (.+?)\\. Avl bal", I)) { m ->
             ParsedSms(Template.HDFC_ACH_UPDATE, Direction.DEBIT, paise(m[1]), acct("HDFC", m[2]), achPayee(m[4]), Dates.parse(m[3]), null, m[4])
+        },
+        // IMPS INR 2,00,000.00 sent from HDFC Bank A/c XX1234 on 23-11-26 To A/c xxxxxxxxxx2703 Ref-632761085001
+        // (also NEFT/RTGS). The other side is only an account number; a saved payee's name is put on it later (PayeeBook).
+        Layout(Regex("^(IMPS|NEFT|RTGS) INR $AMT sent from HDFC Bank A/c XX(\\d{4}) on (\\d{2}-\\d{2}-\\d{2}) To A/c [xX*]*(\\d{3,6}) Ref-?\\s?(\\w+)", I)) { m ->
+            ParsedSms(Template.HDFC_IMPS_SENT, Direction.DEBIT, paise(m[2]), acct("HDFC", m[3]), PayeeBook.label(m[5]), Dates.parse(m[4]), m[6], m[1].uppercase())
+        },
+        // Amt Deducted! Rs.400000 from your HDFC Bank A/c XX1234 for NEFT txn via HDFC Bank Online Banking
+        // (net banking NEFT/RTGS/IMPS): no name, no account number, no reference; the owner says who it went to.
+        Layout(Regex("^Amt Deducted! Rs\\.?\\s?$AMT from your HDFC Bank A/c XX(\\d{4}) for (NEFT|RTGS|IMPS) txn", I)) { m ->
+            ParsedSms(Template.HDFC_IMPS_SENT, Direction.DEBIT, paise(m[1]), acct("HDFC", m[2]), null, null, null, m[3].uppercase())
+        },
+        // HDFC email of the same transfer: "INR 100.00 has been debited from your account ending xxxxxxxxxx1234 on 23-11-26
+        // and credited to the account ending xxxxxxxxxx2703 via IMPS. IMPS Reference No: 632761084472" (same reference).
+        Layout(Regex("INR $AMT has been debited from your account ending [xX*]*(\\d{4}) on (\\d{2}-\\d{2}-\\d{2}) and credited to the account ending [xX*]*(\\d{3,6}) via (IMPS|NEFT|RTGS)\\.? (?:\\w+ )?Reference No:? ?(\\w+)", I)) { m ->
+            ParsedSms(Template.HDFC_IMPS_SENT, Direction.DEBIT, paise(m[1]), acct("HDFC", m[2]), PayeeBook.label(m[4]), Dates.parse(m[3]), m[6], m[5].uppercase())
         },
         // PAYMENT ALERT! INR 9000.00 deducted from HDFC Bank A/C No 1234 towards Indian Clearing Corporation Lt UMRN: ...
         Layout(Regex("^PAYMENT ALERT! INR $AMT deducted from HDFC Bank A/C No (\\d{4}) towards (.+?) UMRN", I)) { m ->
@@ -312,9 +339,14 @@ internal object Layouts {
     /** "..PVR LIMITED_" -> "PVR LIMITED" */
     private fun cleanMerchant(raw: String): String = raw.trim().trim('.', '_', ' ')
 
-    /** "ACH D- GROWW INVEST TECH PR-AIETEPGNRN9T" -> "GROWW INVEST TECH PR" */
-    private fun achPayee(info: String): String =
-        info.removePrefix("ACH D-").trim().substringBeforeLast('-').trim()
+    /**
+     * "ACH D- GROWW INVEST TECH PR-AIETEPGNRN9T" -> "GROWW INVEST TECH PR";
+     * "RFX 161126BTT16719 USD2000.0@94.45" (an outward remittance) -> "Foreign remittance USD 2000".
+     */
+    private fun achPayee(info: String): String {
+        Remittance.payee(info)?.let { return it }
+        return info.removePrefix("ACH D-").trim().substringBeforeLast('-').trim()
+    }
 }
 
 internal object Dates {

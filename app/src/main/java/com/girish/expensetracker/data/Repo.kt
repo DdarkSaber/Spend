@@ -70,12 +70,14 @@ data class Row(
     val channel: String = CHANNEL_SMS,
     /** Other channels that reported the same payment (collapsed by dedupe level 2). */
     val alsoVia: List<String> = emptyList(),
+    /** The imported statement row this came from (it can be filed, split and tagged like an alert). */
+    val stmtId: Long? = null,
 )
 
 /** A debit and a credit the app paired as a transfer; [before] is the debit as it read before pairing. */
 data class TransferPair(val debit: Row, val credit: Row, val before: Txn) {
-    /** Only alerts can be pinned by hand (statement rows have no id to keep the choice on). */
-    val undoable: Boolean get() = debit.smsId != null || credit.smsId != null
+    /** Alerts and statement rows can be pinned by hand (a statement row's choice is kept on minus its id). */
+    val undoable: Boolean get() = debit.smsId != null || credit.smsId != null || debit.stmtId != null || credit.stmtId != null
 }
 
 data class UnparsedSms(val id: Long, val sender: String, val body: String, val receivedAt: LocalDateTime)
@@ -117,7 +119,17 @@ data class Snapshot(
     val payeeReview: List<com.girish.expensetracker.core.PayeeReview> = emptyList(),
     /** Debits and credits the app paired as moves between the owner's own accounts, newest first (reviewable). */
     val transferPairs: List<TransferPair> = emptyList(),
+    /** Card OTPs with no spend alert on any channel (SBI Card sometimes sends only the OTP). */
+    val otpMissing: List<com.girish.expensetracker.core.OtpAttempt> = emptyList(),
+    /** Alerts inside an imported statement's period that the statement doesn't show: failed or reversed? */
+    val notInStatement: List<Row> = emptyList(),
+    /** Recent payments only the owner can explain: unnamed transfers out ("who was it to?") and money sent abroad. */
+    val askAbout: List<Row> = emptyList(),
 ) {
+    /** The Worth-a-look key of a row in [askAbout]: "who|<id>" or "rfx|<id>" (a statement row's id is negative). */
+    fun askKey(r: Row): String =
+        (if (com.girish.expensetracker.core.Remittance.isRemittanceTxn(r.txn)) "rfx|" else "who|") + (r.smsId ?: r.stmtId?.let { -it })
+
     fun statusOf(s: Source): com.girish.expensetracker.core.SourceStatus =
         com.girish.expensetracker.core.SourceMeta.effective(sourceMeta[s], lastActivity[s], today)
 
@@ -128,8 +140,9 @@ data class Snapshot(
     }
 
     val txns: List<Txn> by lazy { rows.map { it.txn } }
-    val todayTotal: Long by lazy { Ledger.today(txns, today) }
-    val monthTotal: Long by lazy { Ledger.month(txns, today) }
+    // The owner's own spend: money to family and investments are shown on their own (Month blocks), not in these.
+    val todayTotal: Long by lazy { txns.filter { it.day == today }.sumOf(Ledger::ownAmount) }
+    val monthTotal: Long by lazy { txns.filter { it.day in today.withDayOfMonth(1)..today }.sumOf(Ledger::ownAmount) }
     val cycleStart: LocalDate by lazy { Ledger.cycleStart(today, txns) }
 
     /** Every tracked credit card (or, before setup, every card seen), bank A to Z then last digits. */
@@ -233,7 +246,29 @@ data class Snapshot(
     }
 
     /** Double charges, unusually large payments and foreign charges from the last week. */
-    val unusual: List<Unusual> by lazy { (foreign + UnusualSpend.find(txns, today, money = { com.girish.expensetracker.ui.plainRupees(it) })).sortedByDescending { it.day } }
+    val unusual: List<Unusual> by lazy {
+        val money = { p: Long -> com.girish.expensetracker.ui.plainRupees(p) }
+        val otp = otpMissing.map { a ->
+            Unusual(a.key, "Card OTP, no spend alert: ${money(a.amountPaise)} at ${a.merchant}",
+                "${a.bank} card ${a.last4}. The bank sent an OTP but no spend alert came.", a.at.toLocalDate())
+        }
+        val nis = notInStatement.map { r ->
+            Unusual("nis|${r.smsId}", "Not on the statement: ${money(r.txn.amountPaise)} ${r.txn.parsed.counterparty.orEmpty()}".trim(),
+                "Your ${r.txn.parsed.source.bank} statement for that period doesn't show it. It may have failed or been reversed.", r.txn.day)
+        }
+        val ask = askAbout.map { r ->
+            val t = r.txn
+            if (com.girish.expensetracker.core.Remittance.isRemittanceTxn(t))
+                Unusual(askKey(r), "Money sent abroad: ${money(t.amountPaise)}",
+                    "${t.parsed.counterparty ?: "Remittance"}. Counted as an investment (foreign stocks); tap if it was spend abroad or for family.", t.day)
+            else
+                Unusual(askKey(r), "Who was ${money(t.amountPaise)} sent to?",
+                    "${t.parsed.narration?.takeIf { it.length <= 6 } ?: "Transfer"} from ${t.parsed.source.bank} ${t.parsed.source.last4}. The bank didn't say.", t.day)
+        }
+        // A payment that is already asked about isn't also "unusually large".
+        val asked = askAbout.map { "big|${it.txn.receivedAt}|${it.txn.amountPaise}" }.toSet()
+        (foreign + otp + nis + ask + UnusualSpend.find(txns, today, money = money).filterNot { it.key in asked }).sortedByDescending { it.day }
+    }
 
     val savings: List<SavingsMonth> by lazy { Savings.months(txns, Ledger.cycles(today, txns, 6)) }
 
@@ -241,7 +276,7 @@ data class Snapshot(
 
     val holdings: List<Holding> by lazy { Investments.holdings(txns, cycleStart) }
 
-    fun tagOf(row: Row): String? = (row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" })?.let(tags::get)
+    fun tagOf(row: Row): String? = (row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" } ?: row.stmtId?.let { "stmt:$it" })?.let(tags::get)
 }
 
 /** What the owner set by hand: card limits and statement days, and budgets. Amounts in paise. */
@@ -276,6 +311,14 @@ private const val KEY_NOT_SPEND = "not_spend"
 /** Foreign charges the owner entered in rupees (their flag keys): no longer flagged. */
 private const val KEY_FX_DONE = "fx_done"
 private const val KEY_CLEANED_128 = "cleaned_128"
+/** Once (1.4.0): overrides that filed a remittance as a spend because "Investment" couldn't be picked are dropped. */
+private const val KEY_CLEANED_140 = "cleaned_140"
+/** Card OTP attempts the owner answered ("it went through" or "it didn't"). */
+private const val KEY_OTP_ANSWERED = "otp_answered"
+/** Imported statement periods: BANK|last4|TYPE|from|to per line. */
+private const val KEY_STMT_PERIODS = "stmt_periods"
+/** Alerts the owner checked after "Not on the statement" (sms ids): not flagged again. */
+private const val KEY_NIS_SEEN = "nis_seen"
 const val KEY_SENSITIVE_HIDDEN_AT = "sensitive_hidden_at"
 /** "last_alert:{package}" -> when a bank alert was last stored from that app (millis). */
 const val KEY_LAST_ALERT = "last_alert:"
@@ -283,6 +326,8 @@ const val KEY_LAST_ALERT = "last_alert:"
 const val KEY_LISTENER_UP = "listener_up"
 const val KEY_LISTENER_DOWN = "listener_down"
 private const val KEY_CREDIT_PERSON = "credit_person"
+/** Alert id (or minus a statement row id) -> who an unnamed payment out went to, as the owner said. */
+private const val KEY_DEBIT_PERSON = "debit_person"
 private const val KEY_PAYEE_REVIEW_DISMISSED = "payee_review_dismissed"
 private const val KEY_NAME = "display_name"
 private const val KEY_SALARY_DAY = "salary_day"
@@ -367,7 +412,7 @@ class Repo(val store: Store) {
                         }
                         is com.girish.expensetracker.core.Archive.Item.Row -> {
                             c[2]++
-                            c[3] += store.addStatementRows(item.source, listOf(StatementRow(item.day, item.amountPaise, item.debit, item.description)))
+                            c[3] += store.addStatementRows(item.source, listOf(StatementRow(item.day, item.amountPaise, item.debit, item.description, batch = "archive")))
                         }
                     }
                 }
@@ -543,11 +588,13 @@ class Repo(val store: Store) {
         val contactNames = contactMatches()
         val rules = ownRules.withDefaults(contactNames.keys.associateWith { PayeeRules.Rule(PayeeType.PERSON, "People") })
         val ignored = lines(KEY_IGNORED)
+        removeRemittanceWorkarounds()
         val overrides = store.overrides()
         val splits = store.splits()
         val settledLoans = lines(KEY_SETTLED_LOANS)
         val settledOwed = lines(KEY_SETTLED_OWED)
         val creditPerson = creditPersons()
+        val debitPerson = debitPersons()
         val learned = store.learned()
         val foreign = mutableListOf<Unusual>()
         val fxDone = lines(KEY_FX_DONE)
@@ -574,6 +621,9 @@ class Repo(val store: Store) {
         val notSpend = lines(KEY_NOT_SPEND).mapNotNull { it.toLongOrNull() }.toSet()
         val hidden = mutableListOf<UnparsedSms>()
         val alerts = com.girish.expensetracker.core.SameText.keep(store.smsSince(sinceMillis), { it.sender }, { it.body }, { it.receivedAt }, { it.channel })
+        // Saved beneficiaries ("added payee Mother with A/c XX2703") name the transfers that print only an account number.
+        val payeeBook = com.girish.expensetracker.core.PayeeBook.build(alerts.asSequence().map { it.sender to it.body })
+        val otpAttempts = mutableListOf<com.girish.expensetracker.core.OtpAttempt>()
         for (sms in alerts) {
             val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(sms.receivedAt), zone)
             // "Not a spend": the owner said this alert moved no money (an offer or scam read as a payment).
@@ -588,10 +638,15 @@ class Repo(val store: Store) {
             // Statement and limit SMS move no money but tell how each credit card stands.
             read.statement?.let { statements += it }
             read.limit?.let { limits += it }
+
             if (at.toLocalDate() >= today.minusDays(7)) read.foreign?.takeIf { it.key !in fxDone }?.let { foreign += it }
             when (val r = read.result) {
                 is ReadResult.Parsed -> {
-                    var t = Classifier.classify(r.parsed, at, profile, rules)
+                    // "Who was it to?": the owner named an unnamed payment out; it then reads like a payment to that name.
+                    val named = com.girish.expensetracker.core.PayeeBook.apply(r.parsed, payeeBook).let { p ->
+                        debitPerson[sms.id]?.takeIf { p.direction == Direction.DEBIT }?.let { p.copy(counterparty = it) } ?: p
+                    }
+                    var t = Classifier.classify(named, at, profile, rules)
                     // A card SMS without a card number, put on a card by the owner.
                     if (t.parsed.source.type == SourceType.CARD && t.parsed.source.last4 == UNASSIGNED) {
                         val bank = t.parsed.source.bank
@@ -602,12 +657,7 @@ class Repo(val store: Store) {
                     // A debit card linked to its account: shown under the account and counted once there.
                     metas[t.parsed.source]?.linkedTo?.let { acc -> t = t.copy(parsed = t.parsed.copy(source = acc)) }
                     val forced = overrides[sms.id]
-                    if (forced != null && (t.kind == Kind.SPEND || t.kind == Kind.LENT)) {
-                        t = t.copy(
-                            category = forced.second, payeeType = forced.first ?: t.payeeType,
-                            kind = if (forced.second == Classifier.LENT) Kind.LENT else Kind.SPEND,
-                        )
-                    }
+                    if (forced != null && overridable(t)) t = applyOverride(t, forced)
                     else if (forced == null && rentPayees.any { (label, typical) -> com.girish.expensetracker.core.RentFinder.isRent(t, label, typical) }) t = t.copy(category = "Rent")
                     splits["sms:${sms.id}"]?.let { t = t.copy(splitWith = it) }
                     // "Paid on their behalf": a credit the owner put under a person (the payer's name differs).
@@ -621,9 +671,16 @@ class Repo(val store: Store) {
                     rows += Row(t, sms.id, null, sms.body, sms.channel)
                 }
                 is ReadResult.Unparsed -> unparsed += UnparsedSms(sms.id, sms.sender, sms.body, at)
+                // A card OTP proves a payment was attempted; it is checked against the spends below.
+                ReadResult.Informational -> if (sms.channel == CHANNEL_SMS)
+                    com.girish.expensetracker.core.OtpWatch.parse(SmsReader.bankOf(sms.sender), sms.body, at, sms.id)?.let { otpAttempts += it }
                 is ReadResult.UnknownSource -> if (key(r.parsed.source) !in ignored) newSources.putIfAbsent(r.parsed.source, sms.body)
                 else -> Unit
             }
+        }
+        // A balanced card statement PDF says what the bill was, which beats an SMS that was missed or misread.
+        for (p in statementPeriods()) if (p.source.type == SourceType.CARD && p.totalDuePaise != null) {
+            statements += CardStatement(p.source.bank, p.source.last4, p.to, p.totalDuePaise, null, p.dueDate, fromPdf = true)
         }
 
         // New readings are saved, so the next start (and every refresh) skips reading them again.
@@ -639,22 +696,84 @@ class Repo(val store: Store) {
             rows += Row(t, null, m.id, null, "cash")
         }
 
-        // Imported statement rows fill history from before the app; a row the SMS already covers is skipped.
-        // (source, amount) -> days with such a payment, so each row is checked in O(1) instead of against every SMS.
-        val smsDays = HashMap<Pair<Source, Long>, MutableSet<LocalDate>>()
-        for (r in rows) smsDays.getOrPut(r.txn.parsed.source to r.txn.amountPaise) { HashSet() } += r.txn.day
+        // Imported statement rows fill history and what alerts never reported (SBI credits, email-only card spends).
+        val groups = cardGroups()
+        // The same payment in two imports (a CSV and later the PDF of one month) is one payment: a row with a twin
+        // from another import (same account or card, direction and amount, a day apart at most) is dropped. Rows of
+        // one import are all kept: two equal metro taps on a day are two payments.
+        class StmtEntry(val s: StatementRow, val src: Source) { var claimed = false }
+        val facts = HashMap<Triple<String, Boolean, Long>, MutableList<StmtEntry>>()
+        val stmtRows = mutableListOf<Pair<Source, StatementRow>>()
+        val twins = mutableListOf<Pair<Source, StatementRow>>()
         for ((rowSource, s) in store.statementRowsSince(since)) {
             lastActivity.merge(rowSource, s.day) { a, b -> maxOf(a, b) }
             val source = metas[rowSource]?.linkedTo ?: rowSource
-            // Covered when an SMS for the same source and amount is within 2 days.
-            val covered = smsDays[source to s.amountPaise]?.let { days -> (-2L..2L).any { s.day.plusDays(it) in days } } == true
-            if (covered) continue
+            val list = facts.getOrPut(Triple(source.bank, s.debit, s.amountPaise)) { mutableListOf() }
+            val twin = list.firstOrNull { e ->
+                !e.claimed && e.s.batch != s.batch && sameStatementSource(e.src, source, groups) &&
+                    kotlin.math.abs(e.s.day.toEpochDay() - s.day.toEpochDay()) <= 1
+            }
+            if (twin != null) { twin.claimed = true; twins += source to s; continue }
+            list += StmtEntry(s, source)
+            stmtRows += source to s
+        }
+        // Each statement row is matched one to one with an alert of the same account or card, direction and amount:
+        // by the bank reference when the description holds it, then the exact card, then the nearest day (2 days for
+        // accounts, 3 for cards, which post later). Rows stored before 1.4.0 (no import batch) keep the old rule, so
+        // history doesn't change: skipped whenever such an alert is near, without using it up.
+        val alertIdx = HashMap<Triple<String, Direction, Long>, MutableList<Int>>()
+        rows.forEachIndexed { i, r -> if (r.channel != "cash") alertIdx.getOrPut(Triple(r.txn.parsed.source.bank, r.txn.parsed.direction, r.txn.amountPaise)) { mutableListOf() } += i }
+        val used = HashSet<Int>()
+        fun alertFor(source: Source, s: StatementRow, legacy: Boolean): Int? {
             val dir = if (s.debit) Direction.DEBIT else Direction.CREDIT
+            val window = if (source.type == SourceType.CARD) 3L else 2L
+            return alertIdx[Triple(source.bank, dir, s.amountPaise)]?.filter { i ->
+                (legacy || i !in used) && sameStatementSource(rows[i].txn.parsed.source, source, groups) &&
+                    kotlin.math.abs(rows[i].txn.day.toEpochDay() - s.day.toEpochDay()) <= window
+            }?.minWithOrNull(compareBy<Int>(
+                { i -> if (rows[i].txn.parsed.ref?.let { ref -> ref.length >= 6 && ref in s.description } == true) 0 else 1 },
+                { i -> if (rows[i].txn.parsed.source == source) 0 else 1 },
+                { i -> kotlin.math.abs(rows[i].txn.day.toEpochDay() - s.day.toEpochDay()) },
+                { i -> com.girish.expensetracker.core.FactDedupe.rank(rows[i].channel) },
+            ))
+        }
+        // A row dropped as a twin of an older import is still the statement showing that payment: its alert counts as
+        // on the statement (else a legacy twin, which uses nothing up, leaves the alert flagged "Not on the statement").
+        for ((source, s) in twins) if (s.batch.isNotEmpty()) alertFor(source, s, legacy = false)?.let { used += it }
+        for ((source, s) in stmtRows) {
+            val dir = if (s.debit) Direction.DEBIT else Direction.CREDIT
+            val legacy = s.batch.isEmpty()
+            val match = alertFor(source, s, legacy)
+            if (match != null) { if (!legacy) used += match; continue }
+            if (-s.id in notSpend) { hidden += UnparsedSms(-s.id, "Statement · ${source.bank}", s.description, s.day.atTime(12, 0)); continue }
             val other = com.girish.expensetracker.core.StatementCsv.payee(s.description, s.debit)
             val parsed = ParsedSms(if (s.debit) Template.STATEMENT_DEBIT else Template.STATEMENT_CREDIT, dir, s.amountPaise, source, other, s.day, null, s.description)
-            rows += Row(Classifier.classify(parsed, s.day.atTime(12, 0), profile, rules), null, null, s.description, "stmt")
+            val named = com.girish.expensetracker.core.PayeeBook.apply(parsed, payeeBook).let { p ->
+                debitPerson[-s.id]?.takeIf { p.direction == Direction.DEBIT }?.let { p.copy(counterparty = it) } ?: p
+            }
+            var t = Classifier.classify(named, s.day.atTime(12, 0), profile, rules)
+            overrides[-s.id]?.let { f -> if (overridable(t)) t = applyOverride(t, f) }
+            splits["stmt:${s.id}"]?.let { t = t.copy(splitWith = it) }
+            creditPerson[-s.id]?.let { label ->
+                if (t.parsed.direction == Direction.CREDIT) t = t.copy(
+                    parsed = t.parsed.copy(counterparty = label), kind = Kind.PERSON_CREDIT, payeeType = PayeeType.PERSON, category = "Paid back",
+                )
+            }
+            if (t.kind == Kind.LENT && (-s.id).toString() in settledLoans) t = t.copy(kind = Kind.REPAID, category = "Lent · settled")
+            rows += Row(t, null, null, s.description, "stmt", stmtId = s.id)
         }
+        val matchedAlerts = used.map { rows[it].txn }
 
+        // Family by default: a payment to someone who holds an add-on card on the owner's statement (mother, brother)
+        // is money to family, not the owner's spend, until the owner files it otherwise.
+        val familyKeys = stmtRows.mapNotNull { (_, s) -> s.description.substringAfter(com.girish.expensetracker.core.StatementText.ADDON_MARK, "").trim().takeIf { it.isNotEmpty() } }
+            .mapNotNull { familyKey(it) }.toSet()
+        if (familyKeys.isNotEmpty()) for (i in rows.indices) {
+            val r = rows[i]; val t = r.txn
+            val id = r.smsId ?: r.stmtId?.let { -it }
+            if (t.kind == Kind.SPEND && t.payeeType == PayeeType.PERSON && t.category == "People" && (id == null || id !in overrides) &&
+                familyKey(t.parsed.counterparty.orEmpty()) in familyKeys) rows[i] = r.copy(txn = t.copy(category = com.girish.expensetracker.core.Ledger.FAMILY))
+        }
         rows.sortBy { it.txn.receivedAt }
         // Match by object identity: two real identical SIPs are equal as data but are separate payments.
         val rowByParsed = java.util.IdentityHashMap<ParsedSms, Row>().apply { rows.forEach { put(it.txn.parsed, it) } }
@@ -667,17 +786,38 @@ class Repo(val store: Store) {
         val paired = com.girish.expensetracker.core.Transfers.pair(
             kept.map { it.txn },
             isOwn = profile::isKnown,
-            locked = { i -> kept[i].smsId?.let(overrides::containsKey) == true },
+            // The owner's filing (of an alert or a statement row) is never re-paired.
+            locked = { i -> (kept[i].smsId ?: kept[i].stmtId?.let { -it })?.let(overrides::containsKey) == true },
             onPair = { d, c -> pairIdx += d to c },
         )
         // Loans and splits: paybacks from someone who owes money settle it instead of reducing spend.
         val owe = Owe.settle(paired)
         val deduped = kept.zip(owe.txns) { r, t -> r.copy(txn = t) }
         val transferPairs = pairIdx.map { (d, c) -> TransferPair(deduped[d], deduped[c], kept[d].txn) }.sortedByDescending { it.debit.txn.day }
+        // Debit cards shown under their account: their OTPs are answered by the account's spends.
+        val linkedCards = metas.values.mapNotNull { m -> m.linkedTo?.let { acc -> acc to m.source.last4 } }
+            .groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+        val otpMissing = com.girish.expensetracker.core.OtpWatch.missing(otpAttempts, deduped.map { it.txn }, LocalDateTime.now(zone), lines(KEY_OTP_ANSWERED), linkedCards)
+        val notInStatement = notInStatement(deduped, matchedAlerts, statementPeriods(), lines(KEY_NIS_SEEN), groups)
+        // Asked once: a payment the owner named, filed (this payment or every one to the name) is never asked again.
+        val askAbout = deduped.filter { r ->
+            val t = r.txn
+            val id = r.smsId ?: r.stmtId?.let { -it } ?: return@filter false
+            if (id in overrides || id in debitPerson) return@filter false
+            when {
+                com.girish.expensetracker.core.Remittance.isRemittanceTxn(t) ->
+                    !t.day.isBefore(today.minusDays(60)) && rules.lookup(t.parsed.counterparty.orEmpty()) == null
+                com.girish.expensetracker.core.Unnamed.isUnnamed(t) -> !t.day.isBefore(today.minusDays(30))
+                else -> false
+            }
+        }
 
         return Snapshot(
             rows = deduped,
             transferPairs = transferPairs,
+            otpMissing = otpMissing,
+            notInStatement = notInStatement,
+            askAbout = askAbout,
             unparsed = unparsed.reversed(),
             hidden = hidden.reversed(),
             newSources = newSources.map { (s, body) -> NewSource(s, body) },
@@ -708,9 +848,153 @@ class Repo(val store: Store) {
      * debit goes back to what it read as before pairing (a spend in its old category).
      */
     fun notTransfer(p: TransferPair) {
-        p.debit.smsId?.let { store.setOverride(it, p.before.category.takeIf { c -> c != "Transfer" && c != "Card bill" } ?: "Uncategorised", p.before.payeeType) }
-        p.credit.smsId?.let { store.setOverride(it, "Paid back", PayeeType.PERSON) }
+        (p.debit.smsId ?: p.debit.stmtId?.let { -it })?.let { store.setOverride(it, p.before.category.takeIf { c -> c != "Transfer" && c != "Card bill" } ?: "Uncategorised", p.before.payeeType) }
+        (p.credit.smsId ?: p.credit.stmtId?.let { -it })?.let { store.setOverride(it, "Paid back", PayeeType.PERSON) }
     }
+
+    // ---------------------------------------------------------------- filing a payment, statements, OTPs
+
+    /** Debits the owner can file as something else: spends, loans, investments, own transfers (not card bills). */
+    private fun overridable(t: Txn): Boolean = t.parsed.direction == Direction.DEBIT && when (t.kind) {
+        Kind.SPEND, Kind.LENT, Kind.INVESTMENT_LUMPSUM, Kind.INVESTMENT_SIP, Kind.SUBSCRIPTION -> true
+        Kind.TRANSFER -> t.category != "Card bill"
+        else -> false
+    }
+
+    /** The owner's filing: the category, and the kind it implies (Lent, Investment, Transfer, else a spend). */
+    private fun applyOverride(t: Txn, forced: Pair<PayeeType?, String>): Txn = t.copy(
+        category = forced.second, payeeType = forced.first ?: t.payeeType, kind = Classifier.kindFor(forced.second),
+    )
+
+    /**
+     * A statement row and an alert are about the same account or card. A card statement also covers the cards it is
+     * billed with (a card group: add-on or shared-limit cards on one statement) and card alerts without digits ("?",
+     * "*"); a separately billed card of the same bank is not covered.
+     */
+    private fun sameStatementSource(alert: Source, stmt: Source, groups: List<CardGroup>): Boolean {
+        if (stmt.type != SourceType.CARD) return alert == stmt
+        if (alert.type != SourceType.CARD || alert.bank != stmt.bank) return false
+        if (alert.last4 == stmt.last4) return true
+        val loose = setOf(UNASSIGNED, "*")
+        if (alert.last4 in loose || stmt.last4 in loose) return true
+        return groups.any { g -> g.bank == stmt.bank && g.cards.any { it.last4 == alert.last4 } && g.cards.any { it.last4 == stmt.last4 } }
+    }
+
+    /** Same account, or two cards of one bank (one of them possibly without digits): a matched alert's copy on another channel. */
+    private fun sameSourceLoose(a: Source, b: Source): Boolean =
+        a == b || (a.type == SourceType.CARD && b.type == SourceType.CARD && a.bank == b.bank && (a.last4 in setOf(UNASSIGNED, "*") || b.last4 in setOf(UNASSIGNED, "*")))
+
+    /** A statement period that was imported. */
+    data class StatementPeriod(val source: Source, val from: LocalDate, val to: LocalDate, val totalDuePaise: Long? = null, val dueDate: LocalDate? = null)
+
+    fun statementPeriods(): List<StatementPeriod> = lines(KEY_STMT_PERIODS).mapNotNull { l ->
+        val p = l.split('|')
+        if (p.size < 5) return@mapNotNull null
+        val type = runCatching { SourceType.valueOf(p[2]) }.getOrNull() ?: return@mapNotNull null
+        val from = runCatching { LocalDate.parse(p[3]) }.getOrNull() ?: return@mapNotNull null
+        val to = runCatching { LocalDate.parse(p[4]) }.getOrNull() ?: return@mapNotNull null
+        StatementPeriod(Source(p[0], p[1], type), from, to, p.getOrNull(5)?.toLongOrNull(), p.getOrNull(6)?.let { runCatching { LocalDate.parse(it) }.getOrNull() })
+    }
+
+    /**
+     * Alerts (SMS or notification) inside an imported statement's period that no statement row matched: the payment
+     * may have failed or been reversed. Card statements leave out the last 3 days (posting runs late).
+     */
+    private fun notInStatement(rows: List<Row>, matched: List<Txn>, periods: List<StatementPeriod>, seen: Set<String>, groups: List<CardGroup>): List<Row> {
+        if (periods.isEmpty()) return emptyList()
+        val byKey = matched.groupBy { Triple(it.parsed.source.bank, it.parsed.direction, it.amountPaise) }
+        return rows.filter { r ->
+            val id = r.smsId ?: return@filter false
+            if (id.toString() in seen || r.txn.kind == Kind.TRANSFER && r.txn.category == "Card bill") return@filter false
+            val src = r.txn.parsed.source
+            val inPeriod = periods.any { p ->
+                sameStatementSource(src, p.source, groups) && r.txn.day >= p.from && r.txn.day <= (if (p.source.type == SourceType.CARD) p.to.minusDays(3) else p.to)
+            }
+            inPeriod && byKey[Triple(src.bank, r.txn.parsed.direction, r.txn.amountPaise)].orEmpty()
+                .none { sameSourceLoose(it.parsed.source, src) && kotlin.math.abs(it.day.toEpochDay() - r.txn.day.toEpochDay()) <= 3 }
+        }.sortedByDescending { it.txn.receivedAt }
+    }
+
+    /** "Checked it" on a "Not on the statement" flag: it isn't flagged again. */
+    fun nisSeen(smsId: Long) = store.setSetting(KEY_NIS_SEEN, (lines(KEY_NIS_SEEN) + smsId.toString()).joinToString(NL))
+
+    /**
+     * Stores a statement read from a PDF (or CSV) under [source], and remembers the period it covers. Identical rows in
+     * one statement (two equal metro taps on a day) are both kept: the second gets " #2". Importing the same statement
+     * again adds nothing.
+     */
+    fun importStatement(source: Source, rows: List<com.girish.expensetracker.core.CsvRow>, from: LocalDate?, to: LocalDate?, totalDuePaise: Long? = null, dueDate: LocalDate? = null): Int {
+        val batch = "import:${System.currentTimeMillis()}"
+        val seen = HashMap<String, Int>()
+        val stored = rows.map { r ->
+            val k = "${r.day}|${r.amountPaise}|${r.debit}|${r.description}"
+            val n = seen.merge(k, 1, Int::plus)!!
+            StatementRow(r.day, r.amountPaise, r.debit, if (n == 1) r.description else "${r.description} #$n", batch = batch)
+        }
+        val added = store.addStatementRows(source, stored)
+        if (from != null && to != null) {
+            val line = "${source.bank}|${source.last4}|${source.type}|$from|$to" +
+                (if (totalDuePaise != null) "|$totalDuePaise|${dueDate ?: ""}" else "")
+            store.setSetting(KEY_STMT_PERIODS, (lines(KEY_STMT_PERIODS) + line).joinToString(NL))
+        }
+        return added
+    }
+
+    /** "MEENAKSHI P", "Ms.Meena", "ARUNK U" -> the first 5 letters of the first name ("meena", "arunk"). */
+    private fun familyKey(name: String): String? =
+        name.lowercase().replace(Regex("^(?:mr|mrs|ms|dr)\\.?\\s*"), "").split(Regex("[^a-z]+")).firstOrNull { it.length >= 4 }?.take(5)?.takeIf { it.length >= 4 }
+
+    fun imports(): List<Store.ImportBatch> = store.importBatches()
+
+    /** Takes an import back out: its rows, and the period it added (so its alerts aren't checked against it). */
+    fun removeImport(b: Store.ImportBatch): Int {
+        val removed = store.deleteStatementBatch(b.batch)
+        val keep = lines(KEY_STMT_PERIODS).filterNot { l ->
+            val p = l.split('|')
+            p.size >= 5 && p[0] == b.source.bank && p[1] == b.source.last4 && p[2] == b.source.type.name &&
+                runCatching {
+                    kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(p[3]), b.from)) <= 31 &&
+                        kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(p[4]), b.to)) <= 31
+                }.getOrDefault(false)
+        }
+        store.setSetting(KEY_STMT_PERIODS, keep.joinToString(NL))
+        return removed
+    }
+
+    /** The owner's answer on a card OTP with no spend alert: [wentThrough] stores the spend. */
+    fun answerOtp(a: com.girish.expensetracker.core.OtpAttempt, wentThrough: Boolean) {
+        if (wentThrough) {
+            val code = SmsReader.codeFor(a.bank) ?: a.bank
+            store.insertSmsId("NT-$code-T", com.girish.expensetracker.core.OtpWatch.spendText(a), a.at.atZone(zone).toInstant().toEpochMilli(), CHANNEL_FROM_OTP)
+        }
+        store.setSetting(KEY_OTP_ANSWERED, (lines(KEY_OTP_ANSWERED) + a.key).joinToString(NL))
+    }
+
+    /**
+     * Once: before 1.4.0 a foreign remittance could only be filed as a spend category, so the owner's workaround
+     * (Bills & EMI, Uncategorised) is dropped and the remittance reads as an investment.
+     */
+    private fun removeRemittanceWorkarounds() {
+        if (store.setting(KEY_CLEANED_140) == "1") return
+        val forced = store.overrides()
+        if (forced.isNotEmpty()) {
+            val bodies = store.smsSince(0).filter { it.id in forced }.associate { it.id to it.body }
+            for ((id, f) in forced) {
+                val body = bodies[id] ?: continue
+                if (com.girish.expensetracker.core.Remittance.isRemittance(body) && f.second in setOf("Bills & EMI", "Uncategorised")) store.deleteOverride(id)
+            }
+        }
+        store.setSetting(KEY_CLEANED_140, "1")
+    }
+
+    /** File one payment (an alert or a statement row) as [category]. */
+    fun overrideRow(row: Row, category: String, type: PayeeType?) {
+        val id = row.smsId ?: row.stmtId?.let { -it } ?: return
+        store.setOverride(id, category, type)
+    }
+
+    /** "Not a spend" for an alert or a statement row. */
+    fun markNotSpendRow(row: Row) { (row.smsId ?: row.stmtId?.let { -it })?.let(::markNotSpend) }
 
     /**
      * Brings back a ledger from Spend's own Export CSV. Cash rows become cash entries (an identical one is not added
@@ -730,7 +1014,7 @@ class Repo(val store: Store) {
         }
         var bankAdded = 0
         r.rows.filter { it.source != null }.groupBy { it.source!! }.forEach { (src, list) ->
-            bankAdded += store.addStatementRows(src, list.map { StatementRow(it.day, it.amountPaise, it.debit, it.payee.ifBlank { "Restored from export" }) })
+            bankAdded += store.addStatementRows(src, list.map { StatementRow(it.day, it.amountPaise, it.debit, it.payee.ifBlank { "Restored from export" }, batch = "export") })
         }
         return "Restored ${bankAdded + cashAdded} of ${r.rows.size} rows ($cashAdded cash). Payments your SMS already cover are not counted twice." +
             (if (r.skipped > 0) " ${r.skipped} unreadable rows skipped." else "")
@@ -775,8 +1059,8 @@ class Repo(val store: Store) {
 
     fun setTag(row: Row, tag: String) { rowKey(row)?.let { store.setTag(it, tag) } }
 
-    /** Row key for splits: SMS rows and cash entries can be split; imported statement rows cannot. */
-    fun rowKey(row: Row): String? = row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" }
+    /** Row key for splits and tags: alerts, cash entries and imported statement rows. */
+    fun rowKey(row: Row): String? = row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" } ?: row.stmtId?.let { "stmt:$it" }
 
     fun setSplit(row: Row, shares: List<SplitShare>) { rowKey(row)?.let { store.setSplit(it, shares) } }
 
@@ -788,6 +1072,19 @@ class Repo(val store: Store) {
     fun creditPersons(): Map<Long, String> = lines(KEY_CREDIT_PERSON).mapNotNull { l ->
         val i = l.indexOf('|'); if (i <= 0) null else l.substring(0, i).toLongOrNull()?.let { it to l.substring(i + 1) }
     }.toMap()
+
+    fun debitPersons(): Map<Long, String> = lines(KEY_DEBIT_PERSON).mapNotNull { l ->
+        val i = l.indexOf('|'); if (i <= 0) null else l.substring(0, i).toLongOrNull()?.let { it to l.substring(i + 1) }
+    }.toMap()
+
+    /** "Who was it to?": name the payment out [row] (null: back to what the bank printed). */
+    fun nameDebit(row: Row, name: String?) {
+        val id = row.smsId ?: row.stmtId?.let { -it } ?: return
+        val m = debitPersons().toMutableMap()
+        val clean = name?.replace('\n', ' ')?.replace('|', ' ')?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean == null) m.remove(id) else m[id] = clean
+        store.setSetting(KEY_DEBIT_PERSON, m.entries.joinToString("\n") { "${it.key}|${it.value}" })
+    }
 
     /** Put the credit [smsId] under [label] (null: back to the bank's payer name). */
     fun assignCredit(smsId: Long, label: String?) {
@@ -812,7 +1109,8 @@ class Repo(val store: Store) {
                 store.setSplit(key, shares.map { if (it.name == debt.name && it.label == debt.label) it.copy(settled = true) else it })
             }
         }
-        val loans = rows.filter { it.txn.kind == Kind.LENT && it.smsId != null && it.txn.parsed.counterparty == debt.label }.map { it.smsId!! }
+        // Loans filed on an alert (its id) or on a statement row (minus its id).
+        val loans = rows.filter { it.txn.kind == Kind.LENT && it.txn.parsed.counterparty == debt.label }.mapNotNull { it.smsId ?: it.stmtId?.let { id -> -id } }
         if (loans.isNotEmpty()) store.setSetting(KEY_SETTLED_LOANS, (lines(KEY_SETTLED_LOANS) + loans.map(Long::toString)).joinToString("\n"))
     }
 

@@ -62,6 +62,8 @@ internal fun DaysScreen(
     onSearch: () -> Unit = {},
     onHabits: () -> Unit = {},
     alertAccessOff: Boolean = false,
+    sensitiveBlocked: Boolean = false,
+    onSensitive: () -> Unit = {},
     onFixAlerts: () -> Unit = {},
     backupWarning: String? = null,
     onBackup: () -> Unit = {},
@@ -76,7 +78,7 @@ internal fun DaysScreen(
     val earliest = remember(snap) { YearMonth.from(snap.rows.minOfOrNull { it.txn.day }?.coerceAtMost(snap.today) ?: snap.today) }
     var yearsOpen by remember { mutableStateOf(false) }
     val perDay = remember(snap) { snap.rows.groupBy { it.txn.day } }
-    val dayTotals = remember(snap) { perDay.mapValues { (_, rows) -> rows.sumOf { Ledger.todayAmount(it.txn) } } }
+    val dayTotals = remember(snap) { perDay.mapValues { (_, rows) -> rows.sumOf { Ledger.ownAmount(it.txn) } } }
     val rows = perDay[selected].orEmpty().sortedByDescending { it.txn.receivedAt }
     val hero = remember(snap, range) { heroSeries(snap, range) }
     val p = remember(snap) { pace(snap) }
@@ -108,6 +110,15 @@ internal fun DaysScreen(
                 Text("Bank alerts that come only through Truecaller, RCS or email are being missed.", style = MaterialTheme.typography.bodyMedium, color = t.ink2)
                 Gap(10.dp)
                 PrimaryButton("Turn on", onFixAlerts)
+            }
+        }
+        if (sensitiveBlocked && !alertAccessOff) item {
+            Panel {
+                PanelHeader("Android is hiding bank emails")
+                Text("Some bank alerts (HDFC UPI emails, card OTPs) reach Spend as “Sensitive notification content hidden”. From 1 Jan 2027 HDFC sends no SMS for UPI payments up to ₹500, so those would be missed. Allow sensitive alerts once; Alert apps shows how.",
+                    style = MaterialTheme.typography.bodyMedium, color = t.ink2)
+                Gap(10.dp)
+                PrimaryButton("Open Alert apps", onSensitive)
             }
         }
         if (backupWarning != null) item {
@@ -144,7 +155,9 @@ internal fun DaysScreen(
         item {
             val avg = monthSeries.total / monthSeries.days.size.coerceAtLeast(1)
             val priorAvg = monthSeries.priorTotal / monthSeries.days.size.coerceAtLeast(1)
-            val best = monthSeries.now.indices.maxByOrNull { monthSeries.now[it] }
+            val largest = androidx.compose.runtime.remember(snap) {
+                snap.txns.filter { it.day >= snap.cycleStart && Ledger.ownAmount(it) > 0 }.maxByOrNull(Ledger::ownAmount)
+            }
             val (paidBack, payments) = androidx.compose.runtime.remember(snap) {
                 val month = snap.rows.filter { it.txn.day >= snap.cycleStart }.map { Ledger.monthAmount(it.txn) }
                 month.filter { it < 0 }.sumOf { -it } to month.count { it > 0 }
@@ -156,7 +169,8 @@ internal fun DaysScreen(
                     Stat("This month", rupees(snap.monthTotal), sub = "since ${snap.cycleStart.format(dayMonth)}", up = if (p.hasLast) diff > 0 else null),
                     Stat("Avg per day", rupees(avg), sub = if (priorAvg > 0) "${rupees(priorAvg)} last month" else null, up = if (priorAvg > 0) avg > priorAvg else null),
                     Stat("This week", rupees(week.total), sub = if (week.priorTotal > 0) "${rupees(week.priorTotal)} week before" else null, up = if (week.priorTotal > 0) week.total > week.priorTotal else null),
-                    Stat("Biggest day", best?.let { rupees(monthSeries.now[it]) } ?: "–", sub = best?.let { monthSeries.days[it].format(dayMonth) }),
+                    Stat("Largest purchase", largest?.let { rupees(Ledger.ownAmount(it)) } ?: "–",
+                        sub = largest?.let { (it.parsed.counterparty?.take(18)?.let { c -> "$c · " } ?: "") + it.day.format(dayMonth) }),
                     lastSalary(snap)?.let { s -> Stat("Salary", rupees(s.txn.amountPaise), sub = "credited ${s.txn.day.format(dayMonth)}") }
                         ?: Stat("Paid back", rupees(paidBack), sub = count(payments, "payment") + " out"),
                 ),
@@ -225,7 +239,7 @@ private fun YearPicker(years: List<Int>, current: Int, onPick: (Int) -> Unit) {
     }
 }
 
-private fun rowsToday(snap: Snapshot) = snap.rows.count { it.txn.day == snap.today && Ledger.todayAmount(it.txn) > 0 }
+private fun rowsToday(snap: Snapshot) = snap.rows.count { it.txn.day == snap.today && Ledger.ownAmount(it.txn) > 0 }
 
 @Composable
 private fun Calendar(month: YearMonth, totals: Map<LocalDate, Long>, selected: LocalDate, today: LocalDate, onPick: (LocalDate) -> Unit) {

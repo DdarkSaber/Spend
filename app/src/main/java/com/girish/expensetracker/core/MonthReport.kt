@@ -19,11 +19,23 @@ data class MonthReport(
     val payments: Int,
     val biggestDay: Pair<LocalDate, Long>?,
     val topPlaces: List<Pair<String, Long>>,
+    /** The owner's own spend ([Ledger.ownAmount]); [total] still holds every category for the donut. */
+    val own: Long = 0,
+    /** Own spend over the same days of the month before. */
+    val ownBefore: Long = 0,
+    val family: Long = 0,
+    val invested: Long = 0,
+    /** Salary and other income (dividends, interest); not refunds, paybacks or transfers. */
+    val moneyIn: Long = 0,
+    /** The biggest single own-spend payment (a transfer home is not a purchase). */
+    val largestPurchase: Txn? = null,
 ) {
+    /** In minus own spend minus money given to family; investments are savings. */
+    val saved: Long get() = moneyIn - own - family
     val total: Long get() = byCategory.values.sum()
     val totalBefore: Long get() = before.values.sum()
     val days: Int get() = (ChronoUnit.DAYS.between(range.start, range.endInclusive) + 1).toInt()
-    val perDay: Long get() = total / days.coerceAtLeast(1)
+    val perDay: Long get() = own / days.coerceAtLeast(1)
     val savingsRate: Double? get() = if (salaryPaise > 0) (salaryPaise - total).toDouble() / salaryPaise else null
 }
 
@@ -50,7 +62,14 @@ object MonthReports {
             salaryPaise = Ledger.salariesFor(txns, range).sumOf { it.amountPaise },
             salaryDay = Ledger.salariesFor(txns, range).maxOfOrNull { it.day },
             payments = counted.count { Ledger.monthAmount(it) > 0 },
-            biggestDay = counted.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(Ledger::todayAmount) }.maxByOrNull { it.value }
+            own = inMonth.sumOf(Ledger::ownAmount),
+            ownBefore = beforeRange?.let { b -> txns.filter { it.day in b }.sumOf(Ledger::ownAmount) } ?: 0,
+            family = inMonth.sumOf(Ledger::familyAmount),
+            invested = inMonth.sumOf(Ledger::investedAmount),
+            // The salary this month lives on (it may land late the month before), plus other income in the month.
+            moneyIn = Ledger.salariesFor(txns, range).sumOf { it.amountPaise } + inMonth.filter { it.kind == Kind.INCOME && !it.isSalary }.sumOf { it.amountPaise },
+            largestPurchase = inMonth.filter { Ledger.ownAmount(it) > 0 }.maxByOrNull(Ledger::ownAmount),
+            biggestDay = counted.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(Ledger::ownAmount) }.maxByOrNull { it.value }
                 ?.takeIf { it.value > 0 }?.toPair(),
             topPlaces = counted.filter { (it.kind == Kind.SPEND || it.kind == Kind.SUBSCRIPTION) && !it.parsed.counterparty.isNullOrBlank() }
                 // Shops by brand (ZOMATO / ETERNAL LIMITED are one place), people by name.
