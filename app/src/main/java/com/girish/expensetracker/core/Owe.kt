@@ -82,7 +82,8 @@ object Owe {
                     val settled = take(iOwe, t.amountPaise) { it.isFor(who) }
                     // What is left counted as spend; their money in later may pay it back.
                     prune(paidTo, t.day)
-                    if (t.amountPaise - settled > 0) paidTo += Open(People.displayName(listOf(who)), who, t.amountPaise - settled, t.day)
+                    // Money sent home is not the owner's spend, so a person's money back can't lower spend against it.
+                    if (t.amountPaise - settled > 0 && !Ledger.notMine(t.category)) paidTo += Open(People.displayName(listOf(who)), who, t.amountPaise - settled, t.day)
                     when (settled) {
                         0L -> t
                         t.amountPaise -> paidBack(t)

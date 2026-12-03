@@ -26,7 +26,10 @@ class BundleReportTest {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         ctx.deleteDatabase("spend.db")
         File(path).copyTo(ctx.getDatabasePath("spend.db").apply { parentFile?.mkdirs() }, overwrite = true)
-        val snap = Repo(Store(ctx)).snapshot()
+        val repo = Repo(Store(ctx))
+        // -Dfiling=<file>: a filing file applied first, to check it before it goes to the phone.
+        System.getProperty("filing")?.takeIf { it.isNotEmpty() }?.let { println("REPORT filing " + repo.applyFiling(File(it).readText())) }
+        val snap = repo.snapshot()
         println("REPORT today=${snap.today} month=${rs(snap.monthTotal)} rows=${snap.rows.size}")
         println("REPORT nis=${snap.notInStatement.size} ask=${snap.askAbout.size}")
         snap.cards.forEach { h -> println("REPORT card ${h.card.bank} ${h.card.last4} out=${rs(h.outstandingPaise)} stmt=${h.statement?.statementDate} due=${h.statement?.totalDuePaise?.let(::rs)} by=${h.statement?.dueDate} pdf=${h.statement?.fromPdf} paid=${rs(h.paidSinceStatementPaise)} left=${h.billLeftPaise?.let(::rs)}") }
@@ -44,6 +47,14 @@ class BundleReportTest {
             snap.rows.filter { (it.stmtId ?: 0) >= from }.forEach { r ->
                 val t = r.txn
                 println("REPORT stmt=${r.stmtId} ${t.day} ${t.kind} '${t.category}' ${rs(t.amountPaise)} month=${rs(Ledger.monthAmount(t))} ${t.parsed.narration.orEmpty().take(60)}")
+            }
+        }
+        // -Ddump=<rupees>: every row from that amount up (one line each), to plan bulk filing.
+        System.getProperty("dump")?.toLongOrNull()?.let { min ->
+            snap.rows.filter { it.txn.amountPaise >= min * 100 }.sortedBy { it.txn.day }.forEach { r ->
+                val t = r.txn
+                val id = r.smsId?.toString() ?: r.stmtId?.let { "-$it" } ?: "m${r.manualId}"
+                println("DUMP $id|${t.day}|${t.parsed.direction}|${t.kind}|${t.payeeType}|${t.category}|${t.parsed.counterparty}|${rs(t.amountPaise)}|own=${rs(Ledger.ownAmount(t))}|${t.parsed.source.bank}${t.parsed.source.last4}|${r.channel}|${(t.parsed.narration ?: r.rawBody).orEmpty().replace('\n', ' ').take(70)}")
             }
         }
         snap.otpMissing.forEach { println("REPORT otp ${it.at} ${it.bank} ${it.last4} ${rs(it.amountPaise)} ${it.merchant}") }

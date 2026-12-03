@@ -95,6 +95,14 @@ object Classifier {
 
             Template.GENERIC_CREDIT, Template.STATEMENT_CREDIT -> when {
                 "SALARY" in narration || "SALARY" in upper -> txn(Kind.INCOME, category = "Salary", salary = true)
+                // Money in on a card is never a friend: a bill payment, or a shop's refund (cashback stays a reward).
+                p.source.type == SourceType.CARD && "CASHBACK" !in upper && "CASHBACK" !in narration ->
+                    if (cardPaymentWords.containsMatchIn(narration) || cardPaymentWords.containsMatchIn(upper) || isExportPlaceholder(name)) txn(Kind.TRANSFER, category = "Card bill")
+                    else txn(Kind.REFUND, PayeeType.MERCHANT, "Refund")
+                // A row brought back from Spend's own export lost its payer: money in, not a person.
+                isExportPlaceholder(name) -> txn(Kind.INCOME, category = "Money in")
+                // A company paying in (salary from "ACME INDIA PVT LTD", SBI's "NEFT*bank*ref*ACME"): income, not a refund.
+                companyPayer.containsMatchIn(upper) && refundWords.none { it in payer } -> txn(Kind.INCOME, category = "Money in")
                 interestWord.containsMatchIn(narration) -> txn(Kind.INCOME, category = "Money in")
                 // Dividends and other company payouts (ACH credits): income, never a refund or a friend paying back.
                 dividend.containsMatchIn(narration) -> txn(Kind.INCOME, category = "Money in")
@@ -122,12 +130,21 @@ object Classifier {
     private val cardBillNarration = Regex("BILLPAY|\\b\\d{4,6}X{4,8}\\d{4}\\b|CREDIT ?CARD|_CC\\b|\\bCC ?PAYMENT|CARD ?BILL", RegexOption.IGNORE_CASE)
     private val bankCharge = Regex("\\b[CSI]GST\\b|ALERTCHG|\\bCHGS?\\b|\\bCHRGS?\\b|CHARGES|^IMPS P2P \\d+#", RegexOption.IGNORE_CASE)
 
+    private val cardPaymentWords = Regex("PAYMENT|\\bPYMT\\b|THANK YOU|BILLPAY|\\bNEFT\\b|\\bIMPS\\b|\\bUPI\\b|AUTOPAY|AUTO DEBIT", RegexOption.IGNORE_CASE)
+    private val companyPayer = Regex("PVT\\.?\\s*LTD\\b|PRIVATE\\s*LI|\\bLIMITED\\b|\\bLTD\\b|TECHNOLOG|^NEFT\\*|^INW\\b")
+
+    /** The payee Spend gives a row restored from its own Export CSV without one. */
+    const val EXPORT_PLACEHOLDER = "Restored from export"
+    fun isExportPlaceholder(name: String): Boolean = name == EXPORT_PLACEHOLDER || name.equals("export", ignoreCase = true)
+
     /** Fees and taxes the bank takes (GST on a remittance, SMS alert charges): a spend of their own. */
     const val BANK_CHARGES = "Bank charges"
     const val ADDON_CARD = "Add-on card"
 
     private fun spend(p: ParsedSms, receivedAt: LocalDateTime, rules: PayeeRules): Txn {
         val name = p.counterparty.orEmpty()
+        // Spend's own export lost the payee: no rule or keyword can know it ("Restored" is not a store).
+        if (isExportPlaceholder(name)) return Txn(p, Kind.SPEND, PayeeType.MERCHANT, "Uncategorised", receivedAt)
         // A retag by the user always wins over the keyword guess ("Lent" makes it a loan, not spend).
         rules.lookup(name)?.let { return Txn(p, kindFor(it.category), it.type, it.category, receivedAt) }
         // Card swipes (credit, or a debit card at a shop) always pay a merchant; UPI can pay either.

@@ -72,6 +72,7 @@ object StatementCsv {
     }
 
     private val hyphenUpi = Regex("^UPI-([^-]+?)-([\\w.\\-]+@[\\w.]+)", RegexOption.IGNORE_CASE)
+    private val hyphenUpiCut = Regex("^UPI-([A-Z][A-Z .&']+?)-", RegexOption.IGNORE_CASE)
     private val transferName = Regex("^(?:NEFT|IMPS|RTGS)\\s*(?:CR|DR)?-?(?:[A-Z0-9]+-)?([A-Z][A-Z .&]+?)(?:-|$)", RegexOption.IGNORE_CASE)
 
     /** The other side from a statement narration: "UPI-DOMINOS PIZZA-dominos@ybl-600..." -> "DOMINOS PIZZA". */
@@ -88,6 +89,8 @@ object StatementCsv {
         sbiImps.find(d)?.let { return it.groupValues[1].trim() }
         if (sbiPrefix.containsMatchIn(d)) return d.replace(sbiPrefix, "").take(40).trim().ifBlank { null }
         hyphenUpi.find(d)?.let { return it.groupValues[1].trim() }
+        // HDFC PDFs cut the UPI ID short ("UPI-ASHA RAO-ASHARAO2"): the name still comes first.
+        hyphenUpiCut.find(d)?.let { return it.groupValues[1].trim() }
         transferName.find(d)?.let { return it.groupValues[1].trim() }
         return Generic.counterparty(d, if (debit) Direction.DEBIT else Direction.CREDIT) ?: d.take(40).ifBlank { null }
     }

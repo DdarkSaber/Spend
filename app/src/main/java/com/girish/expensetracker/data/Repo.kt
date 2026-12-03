@@ -993,6 +993,40 @@ class Repo(val store: Store) {
         store.setOverride(id, category, type)
     }
 
+    /**
+     * A filing file (first line "# spend filing"): many past payments filed at once, as if tapped one by one.
+     * Lines: "row|<id>|<category>" (id: an alert's id, or minus a statement row's id), "rule|<payee>|PERSON or
+     * MERCHANT|<category>", "split|<id>|<name>|<rupees>|<label>" (others' shares; repeat for more), "notspend|<id>".
+     */
+    fun applyFiling(text: String): String {
+        var rows = 0; var rules = 0; var splits = 0; var skipped = 0
+        val shares = linkedMapOf<String, MutableList<SplitShare>>()
+        for (raw in text.lines().drop(1)) {
+            val l = raw.trim()
+            if (l.isEmpty() || l.startsWith("#")) continue
+            val f = l.split('|').map { it.trim() }
+            val id = f.getOrNull(1)?.toLongOrNull()
+            when {
+                f[0] == "row" && id != null && f.size >= 3 -> { store.setOverride(id, f[2], null); rows++ }
+                f[0] == "rule" && f.size >= 4 -> {
+                    val type = runCatching { PayeeType.valueOf(f[2]) }.getOrNull()
+                    if (type == null) skipped++ else { store.setRule(f[1], type, f[3]); rules++ }
+                }
+                f[0] == "split" && id != null && f.size >= 4 -> {
+                    val paise = f[3].replace(",", "").toBigDecimalOrNull()?.movePointRight(2)?.toLong()
+                    if (paise == null || paise <= 0) skipped++
+                    else shares.getOrPut(if (id < 0) "stmt:${-id}" else "sms:$id") { mutableListOf() } += SplitShare(f[2], paise, f.getOrNull(4)?.ifEmpty { null })
+                }
+                f[0] == "notspend" && id != null -> { markNotSpend(id); rows++ }
+                else -> skipped++
+            }
+        }
+        shares.forEach { (k, v) -> store.setSplit(k, v); splits++ }
+        return "Filed $rows payments, $rules payees, $splits splits" + if (skipped > 0) " ($skipped lines not understood)" else ""
+    }
+
+    fun isFiling(text: String): Boolean = text.trimStart().startsWith("# spend filing", ignoreCase = true)
+
     /** "Not a spend" for an alert or a statement row. */
     fun markNotSpendRow(row: Row) { (row.smsId ?: row.stmtId?.let { -it })?.let(::markNotSpend) }
 
@@ -1014,7 +1048,7 @@ class Repo(val store: Store) {
         }
         var bankAdded = 0
         r.rows.filter { it.source != null }.groupBy { it.source!! }.forEach { (src, list) ->
-            bankAdded += store.addStatementRows(src, list.map { StatementRow(it.day, it.amountPaise, it.debit, it.payee.ifBlank { "Restored from export" }, batch = "export") })
+            bankAdded += store.addStatementRows(src, list.map { StatementRow(it.day, it.amountPaise, it.debit, it.payee.ifBlank { com.girish.expensetracker.core.Classifier.EXPORT_PLACEHOLDER }, batch = "export") })
         }
         return "Restored ${bankAdded + cashAdded} of ${r.rows.size} rows ($cashAdded cash). Payments your SMS already cover are not counted twice." +
             (if (r.skipped > 0) " ${r.skipped} unreadable rows skipped." else "")
