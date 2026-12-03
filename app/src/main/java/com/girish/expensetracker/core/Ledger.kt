@@ -103,6 +103,36 @@ object Ledger {
         Kind.INVESTMENT_LUMPSUM, Kind.TRANSFER, Kind.INCOME, Kind.LENT, Kind.REPAID -> 0
     }
 
+    /** Money to family (support, add-on cards): out of the owner's pocket but not the owner's own spend. */
+    /** What money to family was for: "Family" alone, or "Family · <purpose>". */
+    const val FAMILY = "Family"
+    const val SAVED_FOR_ME = "Family · Saved for me"
+    val FAMILY_PURPOSES = listOf("Family · Home", SAVED_FOR_ME, "Family · Gift", "Family · Medical", "Add-on card")
+
+    fun isFamilyCategory(c: String?): Boolean = c != null && (c == FAMILY || c.startsWith("$FAMILY ·") || c == "Add-on card")
+
+    /** Not the owner's own spend: investments and money to family (kept apart on Month). */
+    fun notMine(c: String?): Boolean = c == "Investment" || isFamilyCategory(c)
+
+    fun isFamily(t: Txn): Boolean = (t.kind == Kind.SPEND || t.kind == Kind.SUBSCRIPTION) && isFamilyCategory(t.category)
+
+    /** The owner's own spend: spends and subscriptions, less refunds and paybacks; no family money, no investments. */
+    fun ownAmount(t: Txn): Long = when {
+        isFamily(t) || t.category == "Investment" -> 0
+        t.kind == Kind.INVESTMENT_SIP -> 0
+        else -> todayAmount(t)
+    }
+
+    /** Money given to family for their use; money parked with family for the owner (FD, chit) is [investedAmount]. */
+    fun familyAmount(t: Txn): Long = if (isFamily(t) && t.category != SAVED_FOR_ME) t.ownPaise else 0
+
+    fun investedAmount(t: Txn): Long = when {
+        t.kind == Kind.INVESTMENT_SIP -> t.ownPaise
+        t.kind == Kind.INVESTMENT_LUMPSUM -> t.amountPaise
+        isFamily(t) && t.category == SAVED_FOR_ME -> t.ownPaise
+        else -> 0
+    }
+
     /** Month Y: same as today, plus lump-sum investments. */
     fun monthAmount(t: Txn): Long = when (t.kind) {
         Kind.INVESTMENT_LUMPSUM -> t.amountPaise
@@ -198,7 +228,7 @@ object Ledger {
     /** Recurring money (SIPs, lump sums, subscriptions) is left out of the pace line so the 2nd of the month doesn't spike it. */
     fun paceAmount(t: Txn): Long = when (t.kind) {
         Kind.SUBSCRIPTION, Kind.INVESTMENT_SIP, Kind.INVESTMENT_LUMPSUM -> 0
-        else -> monthAmount(t)
+        else -> ownAmount(t)
     }
 
     /** Cumulative day-to-day spend from [start] for [days] days: element i is the total through day start+i. */

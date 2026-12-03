@@ -666,6 +666,8 @@ internal fun SplitSheet(
     onDismiss: () -> Unit,
     onSave: (List<SplitShare>) -> Unit,
     groups: List<com.girish.expensetracker.data.FriendGroup> = emptyList(),
+    /** "Paid for a friend": the people picked owe the whole amount between them; nothing is the owner's spend. */
+    payAll: Boolean = false,
 ) {
     val t = LocalTones.current
     val total = row.txn.amountPaise
@@ -682,20 +684,22 @@ internal fun SplitSheet(
         if (empty != null) empty.name = pickedContact else drafts.add(Draft(pickedContact, null, ""))
         onContactUsed()
     }
-    val equalShare = Owe.equalShare(total, drafts.size)
+    val equalShare = if (payAll) total / drafts.size.coerceAtLeast(1) else Owe.equalShare(total, drafts.size)
     val shares = drafts.mapIndexed { i, d ->
-        SplitShare(d.name.trim().ifEmpty { "Person ${i + 1}" }, if (equal) equalShare else parseRupees(d.amount) ?: 0L, d.label)
+        // Paid for friends: equal parts of the whole, the first person takes the paise left over.
+        val part = if (payAll) equalShare + (if (i == 0) total - equalShare * drafts.size else 0L) else if (equal) equalShare else parseRupees(d.amount) ?: 0L
+        SplitShare(d.name.trim().ifEmpty { "Person ${i + 1}" }, part, d.label)
     }
     val mine = total - shares.sumOf { it.sharePaise }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                Text("Split ${rupeesExact(total)}", style = MaterialTheme.typography.headlineSmall, color = t.ink)
+                Text(if (payAll) "Paid ${rupeesExact(total)} for a friend" else "Split ${rupeesExact(total)}", style = MaterialTheme.typography.headlineSmall, color = t.ink)
                 Text(row.txn.parsed.counterparty ?: row.txn.category, style = MaterialTheme.typography.bodyMedium, color = t.ink2)
             }
-            item { Segmented(listOf("Equally", "Custom amounts"), if (equal) 0 else 1, { equal = it == 0 }) }
-            item { Text("With", style = MaterialTheme.typography.titleSmall, color = t.ink) }
+            if (!payAll) item { Segmented(listOf("Equally", "Custom amounts"), if (equal) 0 else 1, { equal = it == 0 }) }
+            item { Text(if (payAll) "Who owes it" else "With", style = MaterialTheme.typography.titleSmall, color = t.ink) }
             drafts.forEachIndexed { i, d ->
                 item(key = "p$i") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -704,7 +708,7 @@ internal fun SplitSheet(
                             colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
-                        if (equal) Text(rupees(equalShare), style = AmountStyle, color = t.ink2, modifier = Modifier.width(76.dp), textAlign = TextAlign.End)
+                        if (equal || payAll) Text(rupees(shares[i].sharePaise), style = AmountStyle, color = t.ink2, modifier = Modifier.width(76.dp), textAlign = TextAlign.End)
                         else OutlinedTextField(
                             d.amount, { d.amount = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("₹") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.width(96.dp),
@@ -757,12 +761,14 @@ internal fun SplitSheet(
                         Text(rupeesExact(mine.coerceAtLeast(0)), style = AmountStyle, color = if (mine < 0) t.warn else t.ink)
                     }
                     Text(
-                        if (mine < 0) "The shares add up to more than the payment." else "Only your share counts as spend. ${rupees(total - mine)} is owed to you until they pay you back.",
+                        if (mine < 0) "The shares add up to more than the payment."
+                        else if (payAll) "None of it is your spend. ${rupees(total)} is owed to you; their UPI payment back settles it."
+                        else "Only your share counts as spend. ${rupees(total - mine)} is owed to you until they pay you back.",
                         style = MaterialTheme.typography.bodySmall, color = if (mine < 0) t.warn else t.ink2,
                     )
                 }
             }
-            item { PrimaryButton("Save split", { onSave(shares) }, enabled = mine >= 0 && shares.all { it.sharePaise > 0 }) }
+            item { PrimaryButton(if (payAll) "Save" else "Save split", { onSave(shares) }, enabled = mine >= 0 && shares.all { it.sharePaise > 0 }) }
             if (existing.isNotEmpty()) item { TextButton(onClick = { onSave(emptyList()) }, modifier = Modifier.fillMaxWidth()) { Text("Remove split", color = t.warn) } }
         }
     }
@@ -853,7 +859,8 @@ internal fun PasswordSheet(restoring: Boolean, onDismiss: () -> Unit, onDone: (C
 @Composable
 internal fun ImportSheet(rows: Int, skipped: Int, sources: List<Source>, onDismiss: () -> Unit, onImport: (Source) -> Unit) {
     val t = LocalTones.current
-    var chosen by remember { mutableStateOf(sources.firstOrNull()) }
+    // Nothing preselected: a CSV doesn't say whose it is, and a wrong guess files every row under the wrong account.
+    var chosen by remember { mutableStateOf<Source?>(null) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Import statement", style = MaterialTheme.typography.headlineSmall, color = t.ink)

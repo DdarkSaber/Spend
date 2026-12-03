@@ -35,6 +35,7 @@ object DebugBundle {
                 out.closeEntry()
             }
             Issues.file(context)?.let { add("issues.jsonl", it) }
+            statementDir(context).listFiles()?.forEach { add("statements/${it.name}", it) }
             add("spend.db", context.getDatabasePath("spend.db"))
             out.putNextEntry(ZipEntry("version.txt"))
             out.write(buildString {
@@ -48,6 +49,31 @@ object DebugBundle {
         }
         return zip
     }
+
+    private fun statementDir(context: Context) = File(context.filesDir, "statement-text")
+
+    /**
+     * The text of the last 3 statement PDFs opened, kept only on the phone and only for the debug bundle the owner
+     * shares themself, so a bank layout the reader gets wrong can be fixed. The password is never part of it.
+     */
+    fun keepStatementText(context: Context, name: String, lines: List<String>) = runCatching {
+        val dir = statementDir(context).apply { mkdirs() }
+        val safe = name.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifEmpty { "statement" }
+        File(dir, "${System.currentTimeMillis()}-$safe.txt").writeText(lines.joinToString("\n"))
+        dir.listFiles()?.sortedByDescending { it.name }?.drop(3)?.forEach { it.delete() }
+    }
+
+    /** A copy in Downloads (no share sheet needed to keep it); returns false when Android refused. */
+    fun saveToDownloads(context: Context, zip: File): Boolean = runCatching {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, zip.name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)!!.use { out -> zip.inputStream().use { it.copyTo(out) } }
+        true
+    }.getOrDefault(false)
 
     fun share(context: Context, zip: File) {
         val uri = FileProvider.getUriForFile(context, context.packageName + ".files", zip)

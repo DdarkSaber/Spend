@@ -28,6 +28,13 @@ import java.util.Locale
 @Composable
 internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
     val close = { ctl.sheet = null }
+    // After "Who was it to?", the payment opens again as it now reads, ready to be filed.
+    androidx.compose.runtime.LaunchedEffect(snap) {
+        val id = ctl.reopenId ?: return@LaunchedEffect
+        snap.rows.firstOrNull { (it.smsId ?: it.stmtId?.let { s -> -s }) == id }?.let { r ->
+            ctl.reopenId = null; ctl.sheet = Sheet.Payment(r)
+        }
+    }
     when (val sheet = ctl.sheet) {
         null -> Unit
 
@@ -38,14 +45,19 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
                 onRetag = { type, category, onlyThis ->
                     val payee = row.txn.parsed.counterparty.orEmpty()
                     ctl.act {
-                        if (onlyThis) overrideCategory(row.smsId!!, category, type) else retag(payee, type, category)
-                        if (onlyThis) "This payment is now $category" else "Every payment to “$payee” is now $category"
+                        if (onlyThis) overrideRow(row, category, type) else retag(payee, type, category)
+                        if (onlyThis) "This payment is now ${categoryLabel(category)}" else "Every payment to “$payee” is now ${categoryLabel(category)}"
                     }
                 },
                 onDeleteCash = { id -> ctl.act { store.deleteManual(id); "Cash entry deleted" } },
                 onSplit = { ctl.sheet = Sheet.Split(row) },
-                onNotSpend = row.smsId?.let { id -> { ctl.sheet = null; ctl.act { markNotSpend(id); "Hidden. Undo in More → Hidden payments" } } },
-                onAssignCredit = if (row.smsId != null && row.txn.parsed.direction == com.girish.expensetracker.core.Direction.CREDIT &&
+                onNotSpend = if (row.smsId != null || row.stmtId != null) ({ ctl.sheet = null; ctl.act { markNotSpendRow(row); "Hidden. Undo in More → Hidden payments" } }) else null,
+                onPaidForFriend = { ctl.sheet = Sheet.Split(row, payAll = true) },
+                onNameDebit = if ((row.smsId != null || row.stmtId != null) && row.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT &&
+                    row.txn.parsed.source.type == com.girish.expensetracker.core.SourceType.ACCOUNT && row.txn.category != "Card bill" &&
+                    (com.girish.expensetracker.core.Unnamed.isUnnamed(row.txn) || row.txn.parsed.template == com.girish.expensetracker.core.Template.HDFC_IMPS_SENT ||
+                        (row.smsId ?: row.stmtId?.let { -it }) in ctl.repo.debitPersons())) ({ ctl.sheet = Sheet.NameDebit(row) }) else null,
+                onAssignCredit = if ((row.smsId != null || row.stmtId != null) && row.txn.parsed.direction == com.girish.expensetracker.core.Direction.CREDIT &&
                     row.txn.kind in setOf(com.girish.expensetracker.core.Kind.PERSON_CREDIT, com.girish.expensetracker.core.Kind.REPAID, com.girish.expensetracker.core.Kind.INCOME)) ({ ctl.sheet = Sheet.AssignCredit(row) }) else null,
                 onShop = if (com.girish.expensetracker.core.Shops.isShopPayment(row.txn)) ({ ctl.sheet = null; ctl.page = Page.Shop(com.girish.expensetracker.core.Shops.keyOf(snap.txns, row.txn.parsed.counterparty!!)) }) else null,
                 tag = snap.tagOf(row), knownTags = (snap.tags.values + snap.trips.map { it.name }).distinct().sorted(),
@@ -66,9 +78,19 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             }
         }
 
-        is Sheet.AssignCredit -> AssignCreditSheet(sheet.row, people(snap), assigned = sheet.row.smsId?.let { it in ctl.repo.creditPersons() } == true, onDismiss = close) { p ->
-            val id = sheet.row.smsId ?: return@AssignCreditSheet
+        is Sheet.AssignCredit -> AssignCreditSheet(sheet.row, people(snap), assigned = (sheet.row.smsId ?: sheet.row.stmtId?.let { -it })?.let { it in ctl.repo.creditPersons() } == true, onDismiss = close) { p ->
+            // A statement credit is kept under minus its row id.
+            val id = sheet.row.smsId ?: sheet.row.stmtId?.let { -it } ?: return@AssignCreditSheet
             ctl.act { assignCredit(id, p?.labels?.firstOrNull()); if (p == null) "Back to the bank's payer name" else "Put under ${p.name}" }
+        }
+
+        is Sheet.NameDebit -> {
+            val id = sheet.row.smsId ?: sheet.row.stmtId?.let { -it }
+            NameDebitSheet(sheet.row, people(snap), named = id != null && id in ctl.repo.debitPersons(), onDismiss = close) { name ->
+                // Back on the payment once it reads under the new name, so it can be filed (Family, Lent, Transfer...).
+                ctl.reopenId = id
+                ctl.act { nameDebit(sheet.row, name); if (name == null) "Back to what the bank printed" else "Sent to $name" }
+            }
         }
 
         Sheet.Transfers -> TransfersSheet(snap.transferPairs, onDismiss = close) { p -> ctl.act { notTransfer(p); "Undone: both count as they read again" } }
@@ -80,7 +102,7 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
         }
 
         is Sheet.Split -> SplitSheet(
-            row = sheet.row, people = people(snap), groups = snap.plan.groups,
+            row = sheet.row, people = people(snap), groups = snap.plan.groups, payAll = sheet.payAll,
             pickedContact = pickers.contactName(), onPickContact = pickers.pickContact, onContactUsed = pickers.contactUsed,
             onDismiss = close,
             onSave = { shares ->
@@ -134,6 +156,7 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             }
         }
 
+        Sheet.Imports -> ImportsSheet(ctl, snap, onDismiss = close)
         Sheet.AlertApps -> AlertAppsSheet(
             ctl.repo.alertApps(), com.girish.expensetracker.notify.AlertListener.accessGranted(ctl.context), onDismiss = close,
         ) { apps -> ctl.act { setAlertApps(apps); null } }
@@ -157,12 +180,35 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
 
         is Sheet.ImportCsv -> {
             val sources = snap.owner?.tracked?.filter { it.last4 != "*" }?.sortedBy { sourceLabel(it) }.orEmpty()
-            ImportSheet(sheet.result.rows.size, sheet.result.skipped, sources, onDismiss = close) { src ->
-                ctl.act {
-                    val added = store.addStatementRows(src, sheet.result.rows.map { StatementRow(it.day, it.amountPaise, it.debit, it.description) })
+            ImportSheet(sheet.result.rows.size, sheet.result.skipped, sources, onDismiss = { close(); nextStatement(ctl) }) { src ->
+                ctl.act(then = { nextStatement(ctl) }) {
+                    val rows = sheet.result.rows
+                    val added = importStatement(src, rows, rows.minOfOrNull { it.day }, rows.maxOfOrNull { it.day })
                     "Imported ${count(added, "new row")} into ${sourceLabel(src)}"
                 }
             }
+        }
+
+        is Sheet.StatementPassword -> StatementPasswordSheet(sheet.wrong, sheet.name, onDismiss = { close(); nextStatement(ctl) }) { pw ->
+            ctl.sheet = null
+            openStatementFile(ctl, sheet.uri, pw)
+        }
+
+        is Sheet.ImportPdf -> {
+            val p = sheet.parsed
+            val sources = snap.owner?.tracked?.filter { it.last4 != "*" && it.last4 != com.girish.expensetracker.core.UNASSIGNED }?.sortedBy { sourceLabel(it) }.orEmpty()
+            ImportStatementSheet(p, sources, ctl.statementQueue.size, sheet.name, onDismiss = { close(); nextStatement(ctl) }) { src ->
+                ctl.act(then = { nextStatement(ctl) }) {
+                    // The bill's total is kept only when the rows proved it (balanced): it then sets the card's dues.
+                    val balanced = p.check is com.girish.expensetracker.core.StatementText.Check.Balanced
+                    val added = importStatement(src, p.rows, p.from, p.to, p.totalDuePaise.takeIf { balanced }, p.dueDate)
+                    "Imported ${count(added, "new row")} into ${sourceLabel(src)}. Payments your alerts already had were matched."
+                }
+            }
+        }
+
+        is Sheet.OtpMissed -> OtpMissedSheet(sheet.attempt, onDismiss = close) { yes ->
+            ctl.act { answerOtp(sheet.attempt, yes); if (yes) "Added ${rupees(sheet.attempt.amountPaise)} at ${sheet.attempt.merchant}" else "OK, left out" }
         }
 
         Sheet.Owner -> snap.owner?.let { owner ->

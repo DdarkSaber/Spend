@@ -57,10 +57,21 @@ internal val dayMonth: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", 
 /** Side gutters, and room at the bottom for the floating tab bar. */
 internal val screenPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp)
 
+/** Left out by "My spend only": money that went out but wasn't spent on the owner (investments, home, add-on cards). */
+val NOT_MINE = setOf("Investment", "Family", "Add-on card") + com.girish.expensetracker.core.Ledger.FAMILY_PURPOSES
+
 val CATEGORIES = listOf(
-    "Food", "Groceries", "Fuel", "Transport", "Travel", "Medical", "Personal care", "Entertainment", "Shopping",
-    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", "Cash", "People", "Uncategorised",
+    "Food", "Groceries", "Fuel", "Transport", "Travel", "Abroad", "Medical", "Personal care", "Entertainment", "Shopping",
+    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", "Family", "Family · Home", "Family · Saved for me", "Family · Gift", "Family · Medical", "Add-on card", "Bank charges", "Cash", "People", "Uncategorised",
 )
+
+/** How a filing choice reads on its chip: the ones that are not spend say so. */
+internal fun categoryLabel(c: String): String = when (c) {
+    com.girish.expensetracker.core.Classifier.LENT -> "Lent (they'll pay back)"
+    com.girish.expensetracker.core.Classifier.INVESTMENT -> "Investment"
+    com.girish.expensetracker.core.Classifier.TRANSFER -> "My own money moved (not spend)"
+    else -> c
+}
 
 internal enum class Tab(val label: String, val icon: ImageVector, val inNav: Boolean = true) {
     DAYS("Home", Icons.Outlined.CalendarMonth),
@@ -93,6 +104,8 @@ fun AppRoot(
     onLock: (Boolean) -> Unit = {},
     openSms: Long? = null,
     onSmsOpened: () -> Unit = {},
+    sharedStatement: android.net.Uri? = null,
+    onStatementOpened: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val repo = (context.applicationContext as SpendApp).repo
@@ -105,6 +118,7 @@ fun AppRoot(
     var tab by remember { mutableStateOf(Tab.DAYS) }
     var seenBefore by remember { mutableLongStateOf(Long.MAX_VALUE) }
     var alertAccessOff by remember { mutableStateOf(false) }
+    var sensitiveBlocked by remember { mutableStateOf(false) }
 
     // First run: once SMS permission is granted and nothing is stored yet, import recent history automatically.
     LaunchedEffect(setup.sms) {
@@ -131,6 +145,9 @@ fun AppRoot(
         alertAccessOff = withContext(Dispatchers.IO) {
             repo.alertApps().any { it.enabled } && !com.girish.expensetracker.notify.AlertListener.accessGranted(context)
         }
+        sensitiveBlocked = withContext(Dispatchers.IO) {
+            sensitiveAlertsBlocked(context, repo.store.setting(com.girish.expensetracker.data.KEY_SENSITIVE_HIDDEN_AT)?.toLongOrNull())
+        }
         if (setup.notifications) withContext(Dispatchers.IO) { Notifier.refresh(context) }
     }
 
@@ -146,6 +163,14 @@ fun AppRoot(
         ctl.page = null
         ctl.sheet = Sheet.Payment(row)
         onSmsOpened()
+    }
+
+    // A statement PDF shared to Spend: read it once the app is set up.
+    LaunchedEffect(sharedStatement, setup.ready) {
+        val uri = sharedStatement ?: return@LaunchedEffect
+        if (!setup.ready) return@LaunchedEffect
+        openStatementFile(ctl, uri)
+        onStatementOpened()
     }
 
     androidx.activity.compose.BackHandler(enabled = ctl.page != null) { ctl.page = null }
@@ -170,10 +195,26 @@ fun AppRoot(
                         onSearch = { ctl.page = Page.Search },
                         onHabits = { ctl.page = Page.Habits },
                         alertAccessOff = alertAccessOff,
+                        sensitiveBlocked = false, // Banner retired: Android 15 keeps bank e-mails hidden and the grant could not be made to stick; More → Alert apps still explains it.
+                        onSensitive = { ctl.sheet = Sheet.AlertApps },
                         onFixAlerts = { openNotificationAccess(context) },
                         backupWarning = remember(s) { AutoBackup.warning(context) },
                         onBackup = { ctl.sheet = Sheet.AutoBackup },
-                        onForeign = { ctl.sheet = Sheet.Foreign(it) },
+                        onForeign = { u ->
+                            when {
+                                u.key.startsWith("otp|") -> s.otpMissing.firstOrNull { it.key == u.key }?.let { ctl.sheet = Sheet.OtpMissed(it) }
+                                // "Not on the statement": open the payment (Not a spend is there); it isn't flagged again.
+                                u.key.startsWith("nis|") -> s.rows.firstOrNull { r -> r.smsId != null && u.key == "nis|${r.smsId}" }?.let { r ->
+                                    ctl.sheet = Sheet.Payment(r)
+                                    ctl.act(closeSheet = false) { nisSeen(r.smsId!!); null }
+                                }
+                                // Asked about: an unnamed transfer (name it) or money sent abroad (file it).
+                                u.key.startsWith("who|") || u.key.startsWith("rfx|") -> s.askAbout.firstOrNull { s.askKey(it) == u.key }?.let { r ->
+                                    ctl.sheet = if (u.key.startsWith("who|")) Sheet.NameDebit(r) else Sheet.Payment(r)
+                                }
+                                else -> ctl.sheet = Sheet.Foreign(u)
+                            }
+                        },
                         onLoadDemo = if (BuildConfig.DEBUG) ({ ctl.act { "Loaded ${loadDemo()} demo bank SMS (debug build only)" } }) else null,
                     )
                     Tab.MONTH -> MonthScreen(
@@ -186,6 +227,7 @@ fun AppRoot(
                         },
                         onSalary = { ctl.page = Page.SalaryPeriod(it) },
                         onShop = { ctl.page = Page.Shop(it) },
+                        onCards = { tab = Tab.CARDS },
                         onRow = openRow,
                     )
                     Tab.CARDS -> CardsScreen(s, isNew, onCardSettings = { ctl.sheet = Sheet.CardSettings(it) },
@@ -310,11 +352,13 @@ private fun moreActions(ctl: AppController, s: Snapshot, pickers: Pickers, onBat
     hiddenCount = s.hidden.size,
     sources = { ctl.page = Page.Sources },
     alertApps = { ctl.sheet = Sheet.AlertApps },
+    imports = { ctl.sheet = Sheet.Imports },
     debugBundle = {
         ctl.act(closeSheet = false) {
             val zip = com.girish.expensetracker.data.DebugBundle.build(ctl.context, store)
+            val saved = com.girish.expensetracker.data.DebugBundle.saveToDownloads(ctl.context, zip)
             withContext(Dispatchers.Main) { com.girish.expensetracker.data.DebugBundle.share(ctl.context, zip) }
-            null
+            if (saved) "Saved ${zip.name} to Downloads" else null
         }
     },
     exportCsv = { ctl.act(closeSheet = false) { runCatching { "Saved to " + CsvExport.export(ctl.context, s) }.getOrElse { "Couldn't save the CSV: ${it.message}" } } },

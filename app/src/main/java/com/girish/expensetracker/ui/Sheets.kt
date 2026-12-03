@@ -120,14 +120,27 @@ internal fun RowSheet(
     knownTags: List<String> = emptyList(),
     onTag: (String) -> Unit = {},
     onReport: ((String) -> Unit)? = null,
+    /** "Paid for a friend": the whole payment is owed back by the people picked next. */
+    onPaidForFriend: (() -> Unit)? = null,
+    /** "Who was it to?": name a payment out the bank printed no name for (net banking NEFT, an account number). */
+    onNameDebit: (() -> Unit)? = null,
 ) {
     val t = LocalTones.current
     val x = row.txn
-    val canRetag = (x.kind == Kind.SPEND || x.kind == Kind.LENT) && x.parsed.template != Template.MANUAL && !x.parsed.counterparty.isNullOrBlank()
-    val canSplit = (x.kind == Kind.SPEND || x.kind == Kind.SUBSCRIPTION) && x.parsed.direction == Direction.DEBIT && (row.smsId != null || row.manualId != null)
+    val hasId = row.smsId != null || row.stmtId != null
+    val named = !x.parsed.counterparty.isNullOrBlank()
+    // Any debit can be filed as something else (an investment, own money moved, a loan), including transfers that
+    // print only an account number; card bill payments stay what they are.
+    val canRetag = x.parsed.direction == Direction.DEBIT && x.parsed.template != Template.MANUAL && (hasId || named) && when (x.kind) {
+        Kind.SPEND, Kind.LENT, Kind.INVESTMENT_LUMPSUM, Kind.INVESTMENT_SIP, Kind.SUBSCRIPTION -> true
+        Kind.TRANSFER -> x.category != "Card bill"
+        else -> false
+    }
+    val canSplit = (x.kind == Kind.SPEND || x.kind == Kind.SUBSCRIPTION) && x.parsed.direction == Direction.DEBIT && (hasId || row.manualId != null)
     var type by remember { mutableStateOf(x.payeeType ?: PayeeType.PERSON) }
     var category by remember { mutableStateOf(x.category) }
-    var onlyThis by remember { mutableStateOf(0) } // 0 = this payment only, 1 = every payment to this name
+    // 0 = this payment only, 1 = every payment to this name (only when there is a name to remember).
+    var onlyThis by remember { mutableStateOf(0) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -147,6 +160,13 @@ internal fun RowSheet(
                 onAssignCredit?.let { open ->
                     Text(
                         "Paid on behalf of someone? ›", style = MaterialTheme.typography.labelLarge, color = t.accent,
+                        modifier = Modifier.clickable(onClick = open).padding(vertical = 4.dp),
+                    )
+                }
+                onNameDebit?.let { open ->
+                    Text(
+                        if (com.girish.expensetracker.core.Unnamed.isUnnamed(x)) "Who was it to? ›" else "Sent to someone else? ›",
+                        style = MaterialTheme.typography.labelLarge, color = t.accent,
                         modifier = Modifier.clickable(onClick = open).padding(vertical = 4.dp),
                     )
                 }
@@ -171,32 +191,47 @@ internal fun RowSheet(
             }
             if (canSplit) item {
                 SecondaryButton(if (x.splitWith.isEmpty()) "Split this payment" else "Edit split", onSplit, Modifier.fillMaxWidth())
+                if (x.splitWith.isEmpty()) onPaidForFriend?.let { open ->
+                    Gap(8.dp)
+                    SecondaryButton("Paid for a friend (they pay it all back)", open, Modifier.fillMaxWidth())
+                    Text("Not your spend: it's owed to you until their payment comes in.", style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(top = 4.dp))
+                }
             }
             if (canRetag) {
-                item { Gap(4.dp); Text("This payee is a", style = MaterialTheme.typography.titleSmall, color = t.ink) }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(type == PayeeType.MERCHANT, { type = PayeeType.MERCHANT }, { Text("Shop or service") }, colors = chipColors(), border = chipBorder(type == PayeeType.MERCHANT))
-                        FilterChip(type == PayeeType.PERSON, { type = PayeeType.PERSON }, { Text("Person") }, colors = chipColors(), border = chipBorder(type == PayeeType.PERSON))
+                if (named) {
+                    item { Gap(4.dp); Text("This payee is a", style = MaterialTheme.typography.titleSmall, color = t.ink) }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(type == PayeeType.MERCHANT, { type = PayeeType.MERCHANT }, { Text("Shop or service") }, colors = chipColors(), border = chipBorder(type == PayeeType.MERCHANT))
+                            FilterChip(type == PayeeType.PERSON, { type = PayeeType.PERSON }, { Text("Person") }, colors = chipColors(), border = chipBorder(type == PayeeType.PERSON))
+                        }
                     }
                 }
-                item { Text("Category", style = MaterialTheme.typography.titleSmall, color = t.ink) }
+                item { Text("File it as", style = MaterialTheme.typography.titleSmall, color = t.ink) }
                 item {
-                    // "Lent" makes a payment to a person a loan: not spend, and their payback settles it.
-                    val choices = if (type == PayeeType.PERSON) CATEGORIES + com.girish.expensetracker.core.Classifier.LENT else CATEGORIES
+                    // Spend categories, then the ones that make it something other than spend: "Lent" (to this person;
+                    // for a shop use "Paid for a friend"), an investment, or the owner's own money moved.
+                    val special = listOfNotNull(
+                        com.girish.expensetracker.core.Classifier.LENT.takeIf { named && type == PayeeType.PERSON },
+                        com.girish.expensetracker.core.Classifier.INVESTMENT,
+                        com.girish.expensetracker.core.Classifier.TRANSFER,
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        choices.forEach { c -> FilterChip(category == c, { category = c }, { Text(if (c == "Lent") "Lent (they'll pay back)" else c) }, colors = chipColors(), border = chipBorder(category == c)) }
+                        (CATEGORIES + special).forEach { c ->
+                            FilterChip(category == c, { category = c }, { Text(categoryLabel(c)) }, colors = chipColors(), border = chipBorder(category == c))
+                        }
                     }
                 }
-                if (row.smsId != null) item {
+                if (hasId && named) item {
                     Gap(4.dp)
                     Text("Apply to", style = MaterialTheme.typography.titleSmall, color = t.ink)
                     Gap(8.dp)
                     Segmented(listOf("This payment only", "Every payment to this name"), onlyThis, { onlyThis = it })
                 }
-                item { Gap(4.dp); PrimaryButton(if (onlyThis == 0 && row.smsId != null) "Save for this payment" else "Save for every payment to this name", { onRetag(type, category, onlyThis == 0 && row.smsId != null) }) }
+                val justThis = hasId && (onlyThis == 0 || !named)
+                item { Gap(4.dp); PrimaryButton(if (justThis) "Save for this payment" else "Save for every payment to this name", { onRetag(type, category, justThis) }) }
             }
-            if (row.smsId != null || row.manualId != null) item { Gap(4.dp); TagEditor(tag, knownTags, onTag) }
+            if (hasId || row.manualId != null) item { Gap(4.dp); TagEditor(tag, knownTags, onTag) }
             row.rawBody?.let { body ->
                 item { Gap(4.dp); Text("Original SMS", style = MaterialTheme.typography.titleSmall, color = t.ink) }
                 item { Text(body, style = MaterialTheme.typography.bodySmall, color = t.ink2) }

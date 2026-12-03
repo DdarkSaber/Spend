@@ -34,8 +34,8 @@ android {
         applicationId = "com.girish.expensetracker"
         minSdk = 31
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.3.1"
+        versionCode = 22
+        versionName = "2.0.0"
     }
 
     signingConfigs {
@@ -97,5 +97,9 @@ tasks.withType<Test>().configureEach {
     systemProperty("samples", System.getProperty("samples") ?: "")
     systemProperty("backup", System.getProperty("backup") ?: "")
     systemProperty("txns", System.getProperty("txns") ?: "")
+    systemProperty("bundle", System.getProperty("bundle") ?: "")
+    systemProperty("ids", System.getProperty("ids") ?: "")
+    systemProperty("pdftext", System.getProperty("pdftext") ?: "")
+    systemProperty("stmtfrom", System.getProperty("stmtfrom") ?: "")
     testLogging { showStandardStreams = true }
 }

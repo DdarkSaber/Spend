@@ -18,15 +18,21 @@ import java.time.LocalDate
 data class RawSms(val id: Long, val sender: String, val body: String, val receivedAt: Long, val channel: String = CHANNEL_SMS)
 
 const val CHANNEL_SMS = "sms"
+/** A card spend the owner confirmed from its OTP (no alert came): timed like a notification, so a later alert or statement row merges with it. */
+const val CHANNEL_FROM_OTP = "notif:spend.otp"
 
 /** Database schema version; a backup from a newer schema is refused. */
-const val STORE_VERSION = 7
+const val STORE_VERSION = 8
 data class ManualEntry(
     val id: Long, val day: LocalDate, val amountPaise: Long, val note: String, val category: String, val createdAt: Long,
     /** "They paid for me": who paid (name, and how they appear in bank SMS when picked from People). */
     val owedTo: String? = null, val owedLabel: String? = null,
 )
-data class StatementRow(val day: LocalDate, val amountPaise: Long, val debit: Boolean, val description: String)
+/**
+ * One imported statement row. [batch] names the import it came from ("" for rows stored before 1.4.0): rows of one
+ * batch are separate payments, while the same payment in two imports (a CSV and later the PDF) is counted once.
+ */
+data class StatementRow(val day: LocalDate, val amountPaise: Long, val debit: Boolean, val description: String, val id: Long = 0, val batch: String = "")
 
 /**
  * The database keeps only raw inputs: bank SMS exactly as received, the user's retags, cash entries and extra tracked cards.
@@ -52,6 +58,14 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
         createV5(db)
         createV6(db)
         createV7(db)
+        createV8(db)
+    }
+
+    /** v8: which import each statement row came from. */
+    private fun createV8(db: SQLiteDatabase) {
+        createStatementRows(db)
+        val cols = db.rawQuery("PRAGMA table_info(stmt)", null).use { c -> buildSet { while (c.moveToNext()) add(c.getString(1)) } }
+        if ("batch" !in cols) db.execSQL("ALTER TABLE stmt ADD COLUMN batch TEXT NOT NULL DEFAULT ''")
     }
 
     // v2 adds owner settings; nothing existing is touched, so an upgrade keeps every stored SMS, retag and cash entry.
@@ -65,6 +79,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
             createV6(db)
         }
         if (oldVersion < 7) createV7(db)
+        if (oldVersion < 8) createV8(db)
     }
 
     /** v7: who paid a hand-entered spend for the owner ("They paid for me"); existing rows keep NULL (plain cash). */
@@ -208,6 +223,22 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
     }
 
     /** Returns how many rows were new (re-importing the same file adds nothing). */
+    /** One import (a batch): its account or card, rows and dates. Rows from before imports had batches are left out. */
+    data class ImportBatch(val source: Source, val batch: String, val rows: Int, val from: java.time.LocalDate, val to: java.time.LocalDate)
+
+    fun importBatches(): List<ImportBatch> =
+        readableDatabase.rawQuery("SELECT bank, last4, type, batch, COUNT(*), MIN(day), MAX(day) FROM stmt WHERE batch != '' GROUP BY bank, last4, type, batch ORDER BY batch DESC", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val type = runCatching { com.girish.expensetracker.core.SourceType.valueOf(c.getString(2)) }.getOrNull() ?: continue
+                    add(ImportBatch(Source(c.getString(0), c.getString(1), type), c.getString(3), c.getInt(4),
+                        java.time.LocalDate.parse(c.getString(5)), java.time.LocalDate.parse(c.getString(6))))
+                }
+            }
+        }
+
+    fun deleteStatementBatch(batch: String): Int = writableDatabase.delete("stmt", "batch = ?", arrayOf(batch))
+
     fun addStatementRows(source: Source, rows: List<StatementRow>): Int {
         var added = 0
         val db = writableDatabase
@@ -222,6 +253,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
                     put("amount", r.amountPaise)
                     put("debit", if (r.debit) 1 else 0)
                     put("description", r.description)
+                    put("batch", r.batch)
                 }
                 if (db.insertWithOnConflict("stmt", null, v, SQLiteDatabase.CONFLICT_IGNORE) != -1L) added++
             }
@@ -234,13 +266,13 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
 
     fun statementRowsSince(since: LocalDate): List<Pair<Source, StatementRow>> =
         readableDatabase.rawQuery(
-            "SELECT bank, last4, type, day, amount, debit, description FROM stmt WHERE day >= ? ORDER BY day, id",
+            "SELECT bank, last4, type, day, amount, debit, description, id, batch FROM stmt WHERE day >= ? ORDER BY day, id",
             arrayOf(since.toString()),
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
                     add(Source(c.getString(0), c.getString(1), SourceType.valueOf(c.getString(2))) to
-                        StatementRow(LocalDate.parse(c.getString(3)), c.getLong(4), c.getInt(5) == 1, c.getString(6)))
+                        StatementRow(LocalDate.parse(c.getString(3)), c.getLong(4), c.getInt(5) == 1, c.getString(6), c.getLong(7), c.getString(8).orEmpty()))
                 }
             }
         }
@@ -385,6 +417,8 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
         }
         writableDatabase.insertWithOnConflict("override", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    fun deleteOverride(smsId: Long) { writableDatabase.delete("override", "sms_id = ?", arrayOf(smsId.toString())) }
 
     /** sms id -> (payee type or null, category). Older rows without a type read as category only. */
     fun overrides(): Map<Long, Pair<PayeeType?, String>> =

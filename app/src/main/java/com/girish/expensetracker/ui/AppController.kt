@@ -19,7 +19,11 @@ import kotlinx.coroutines.withContext
 /** The one bottom sheet that can be open at a time. Adding a sheet means adding a case here and in [SheetHost]. */
 internal sealed interface Sheet {
     data class Payment(val row: Row) : Sheet
-    data class Split(val row: Row) : Sheet
+    /** [payAll]: "Paid for a friend": the people on it pay back the whole amount. */
+    data class Split(val row: Row, val payAll: Boolean = false) : Sheet
+    data class StatementPassword(val uri: android.net.Uri, val wrong: Boolean, val name: String = "") : Sheet
+    data class ImportPdf(val parsed: com.girish.expensetracker.core.StatementText.Parsed, val name: String = "") : Sheet
+    data class OtpMissed(val attempt: com.girish.expensetracker.core.OtpAttempt) : Sheet
     /** [preselect]: cards to start with ticked, from the "group your cards?" suggestion. */
     data class CardSettings(val card: CardHealth, val preselect: List<com.girish.expensetracker.core.Source>? = null) : Sheet
     data object Budgets : Sheet
@@ -35,12 +39,15 @@ internal sealed interface Sheet {
     data class SourceSettings(val source: com.girish.expensetracker.core.Source) : Sheet
     data class OlderSources(val result: Repo.ArchiveResult) : Sheet
     data object AlertApps : Sheet
+    data object Imports : Sheet
     data object PayeeReview : Sheet
     data object Hidden : Sheet
     data object Transfers : Sheet
     data class Foreign(val charge: com.girish.expensetracker.core.Unusual) : Sheet
     data class TheyPaid(val personKey: String? = null) : Sheet
     data class AssignCredit(val row: Row) : Sheet
+    /** "Who was it to?" for a payment out with no name (or one the owner named before). */
+    data class NameDebit(val row: Row) : Sheet
 }
 
 /** Full-screen pages that sit above the tabs (back returns to the tab). */
@@ -68,6 +75,11 @@ internal class AppController(val context: Context, val repo: Repo, private val s
 
     fun reload() { reloads++ }
 
+    /** A payment (alert id, or minus a statement row id) to open again once the next snapshot is in. */
+    var reopenId by mutableStateOf<Long?>(null)
+    /** Statements picked together, opened one after another as each is imported or skipped. */
+    val statementQueue = ArrayDeque<android.net.Uri>()
+
     /** What is being imported, items done and total, while an import runs; null otherwise. */
     var importing by mutableStateOf<Triple<String, Int, Int>?>(null)
         private set
@@ -85,12 +97,13 @@ internal class AppController(val context: Context, val repo: Repo, private val s
      * Do [work] on a background thread; show the message it returns (if any), close the sheet and reload. With [undo],
      * the message offers "Undo", which runs it (also off the main thread) and reloads again.
      */
-    fun act(closeSheet: Boolean = true, undo: (suspend Repo.() -> Unit)? = null, work: suspend Repo.() -> String?) {
+    fun act(closeSheet: Boolean = true, undo: (suspend Repo.() -> Unit)? = null, then: (() -> Unit)? = null, work: suspend Repo.() -> String?) {
         scope.launch {
             var failed = false
             val message = runCatching { withContext(Dispatchers.IO) { repo.work() } }.getOrElse { failed = true; "Something went wrong: ${it.message}" }
             if (closeSheet) sheet = null
             reload()
+            then?.invoke()
             if (message == null) return@launch
             if (undo == null || failed) { say(message); return@launch }
             val r = snackbar.showSnackbar(message, actionLabel = "Undo", duration = androidx.compose.material3.SnackbarDuration.Long)

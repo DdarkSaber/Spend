@@ -14,6 +14,8 @@ data class CardStatement(
     val totalDuePaise: Long?,
     val minDuePaise: Long?,
     val dueDate: LocalDate?,
+    /** Read from an imported statement PDF that balanced: it wins over an SMS of about the same date. */
+    val fromPdf: Boolean = false,
 )
 
 /** "Available limit" printed in a card SMS (ICICI spends, HDFC payment confirmations, Axis, Yes, IDFC...). */
@@ -251,7 +253,7 @@ object Credit {
                 (unassigned && t.parsed.source.type == SourceType.CARD && t.parsed.source.bank == bank && t.parsed.source.last4 == UNASSIGNED)
         }
         val seen = limits.filter { l -> cards.any { it.matches(l.bank, l.digits) } }
-        val stmt = statements.filter { st -> cards.any { it.matches(st.bank, st.digits) } }.maxByOrNull { it.statementDate }
+        val stmt = statements.filter { st -> cards.any { it.matches(st.bank, st.digits) } }.maxByOrNull { it.statementDate.plusDays(if (it.fromPdf) 3 else 0) }
         val limit = ownerLimitPaise ?: estimateLimit(seen)
 
         fun owed(t: Txn) = if (t.parsed.direction == Direction.DEBIT) t.amountPaise else -t.amountPaise

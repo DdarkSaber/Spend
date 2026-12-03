@@ -106,8 +106,15 @@ internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit 
         items.take(5).forEachIndexed { k, u ->
             if (k > 0) Hairline()
             ListRow(
-                title = u.title, subtitle = if (u.key.startsWith("fx|")) "${u.text} Tap to enter it in ₹." else u.text,
-                onClick = if (u.key.startsWith("fx|")) ({ onForeign(u) }) else null,
+                title = u.title,
+                subtitle = when {
+                    u.key.startsWith("fx|") -> "${u.text} Tap to enter it in ₹."
+                    u.key.startsWith("otp|") -> "${u.text} Tap to add it, or say it didn't go through."
+                    u.key.startsWith("nis|") -> "${u.text} Tap to check it."
+                    u.key.startsWith("who|") -> "${u.text} Tap to say who."
+                    else -> u.text
+                },
+                onClick = if (listOf("fx|", "otp|", "nis|", "who|", "rfx|").any { u.key.startsWith(it) }) ({ onForeign(u) }) else null,
                 leading = {
                     Box(Modifier.size(36.dp).clip(CircleShape).background(t.warn.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = t.warn, modifier = Modifier.size(20.dp))

@@ -28,3 +28,6 @@ golden*.properties
 
 # internal design notes (personal context)
 PRODUCT.md
+
+# private working notes (real amounts)
+notes/

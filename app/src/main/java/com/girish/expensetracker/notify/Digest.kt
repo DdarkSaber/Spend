@@ -69,8 +69,8 @@ object Digest {
 
     fun post(context: Context) {
         val snap = (context.applicationContext as SpendApp).repo.snapshot(days = 40)
-        val today = snap.rows.filter { it.txn.day == snap.today && Ledger.todayAmount(it.txn) > 0 }
-        val top = today.groupBy { it.txn.category }.mapValues { (_, r) -> r.sumOf { Ledger.todayAmount(it.txn) } }.maxByOrNull { it.value }
+        val today = snap.rows.filter { it.txn.day == snap.today && Ledger.ownAmount(it.txn) > 0 }
+        val top = today.groupBy { it.txn.category }.mapValues { (_, r) -> r.sumOf { Ledger.ownAmount(it.txn) } }.maxByOrNull { it.value }
         val title = if (today.isEmpty()) "No spending today" else "Today ${plainRupees(snap.todayTotal)} · ${count(today.size, "payment")}"
         val budget = snap.budgets.firstOrNull { it.category == null }?.let { " · ${(it.share * 100).toInt()}% of budget" }.orEmpty()
         val text = listOfNotNull(top?.let { "Most on ${it.key} ${plainRupees(it.value)}" }, "Month ${plainRupees(snap.monthTotal)}$budget").joinToString(" · ")

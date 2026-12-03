@@ -67,7 +67,7 @@ private val DarkTones = Tones(
     edge = Color(0xFF3A4044),
     ink = Color(0xFFF3F6F5),
     ink2 = Color(0xFF8D9694),
-    ink3 = Color(0xFF6B7472),
+    ink3 = Color(0xFF8A9391),
     accent = Color(0xFF45E3BE),
     accentSoft = Color(0x2945E3BE),
     good = Color(0xFF45E3BE),
@@ -83,7 +83,7 @@ private val LightTones = DarkTones.copy(
     edge = Color(0xFFC9C9C9),
     ink = Color(0xFF0A0A0A),
     ink2 = Color(0xFF52514E),
-    ink3 = Color(0xFF7C7C7C),
+    ink3 = Color(0xFF6A6A6A),
     accent = Color(0xFF0E9C7E),
     accentSoft = Color(0x1F0E9C7E),
     good = Color(0xFF0E9C7E),
@@ -132,21 +132,21 @@ private val SpendType = Typography(
     headlineMedium = t(26, 600, 1.18f, -0.025),
     headlineSmall = t(21, 600, 1.25f, -0.02),
     titleLarge = t(18, 600, 1.3f, -0.015),
-    titleMedium = t(16, 500, 1.35f, -0.01),
-    titleSmall = t(15, 500, 1.35f, -0.008),
-    bodyLarge = t(16, 400, 1.5f, -0.006),
-    bodyMedium = t(14, 400, 1.5f, -0.004),
-    bodySmall = t(13, 400, 1.45f, 0.0),
-    labelLarge = t(14, 500, 1.3f, -0.004),
-    labelMedium = t(12, 500, 1.3f, 0.0),
-    labelSmall = t(11, 500, 1.3f, 0.01),
+    titleMedium = t(17, 500, 1.35f, -0.01),
+    titleSmall = t(16, 500, 1.35f, -0.008),
+    bodyLarge = t(17, 400, 1.5f, -0.006),
+    bodyMedium = t(15, 400, 1.5f, -0.004),
+    bodySmall = t(14, 400, 1.45f, 0.0),
+    labelLarge = t(15, 500, 1.3f, -0.004),
+    labelMedium = t(13, 500, 1.3f, 0.0),
+    labelSmall = t(12, 500, 1.3f, 0.01),
 )
 
 /** Amounts: Inter with tabular figures so rupee columns align. */
-val AmountStyle = TextStyle(fontFamily = Inter, fontWeight = FontWeight(600), fontSize = 16.sp, letterSpacing = (-0.01).em, fontFeatureSettings = "tnum")
+val AmountStyle = TextStyle(fontFamily = Inter, fontWeight = FontWeight(600), fontSize = 17.sp, letterSpacing = (-0.01).em, fontFeatureSettings = "tnum")
 
 /** Data labels (dates, codes, axis ticks): mono, small, open tracking. Never used as a kicker above headings. */
-val DataLabel = TextStyle(fontFamily = Mono, fontWeight = FontWeight(400), fontSize = 11.sp, letterSpacing = 0.06.em)
+val DataLabel = TextStyle(fontFamily = Mono, fontWeight = FontWeight(400), fontSize = 12.sp, letterSpacing = 0.06.em)
 
 /**
  * Category colours: eight hues validated (dataviz validator) for colour-blind and normal-vision separation and

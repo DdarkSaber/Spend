@@ -43,6 +43,23 @@ class MainActivity : ComponentActivity() {
     /** A payment to open, from the quick-tag notification's "More". */
     private val openSms = mutableStateOf<Long?>(null)
 
+    /** A statement PDF shared to Spend or opened with it. */
+    private val sharedStatement = mutableStateOf<Uri?>(null)
+
+    private fun takeStatement(intent: Intent?) {
+        // Reopened from Recents: the share was handled already, and its read access may have expired.
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val uri = when (intent.action) {
+            Intent.ACTION_SEND -> if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
+        }
+        if (uri != null) sharedStatement.value = uri
+        // Handled once: a rotation or theme change recreates the activity with the same intent.
+        setIntent(Intent(intent).setAction(Intent.ACTION_MAIN).setData(null).apply { removeExtra(Intent.EXTRA_STREAM) })
+    }
+
     private fun takeSms(intent: Intent?) {
         intent?.getLongExtra(com.girish.expensetracker.notify.QuickTag.EXTRA_SMS, -1L)?.takeIf { it >= 0 }?.let {
             openSms.value = it
@@ -53,12 +70,15 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeSms(intent)
+        takeStatement(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Masking.load(this)
         takeSms(intent)
+        // Only on a fresh start: a recreated activity (rotation, theme) gets the same intent again.
+        if (savedInstanceState == null) takeStatement(intent)
         setContent {
             val dark = when (theme.value) {
                 "light" -> false
@@ -88,6 +108,8 @@ class MainActivity : ComponentActivity() {
                     },
                     openSms = openSms.value,
                     onSmsOpened = { openSms.value = null },
+                    sharedStatement = sharedStatement.value,
+                    onStatementOpened = { sharedStatement.value = null },
                     lockOn = lock.enabled.value,
                     onLock = lock::setEnabled,
                 )
