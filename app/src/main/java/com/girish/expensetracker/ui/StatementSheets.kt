@@ -74,6 +74,7 @@ internal fun openStatementFile(ctl: AppController, uri: Uri, password: CharArray
             is PdfText.Result.Failed -> ctl.say("Couldn't read that PDF: ${r.message}")
             is String -> {
                 if (com.girish.expensetracker.core.SpendExport.isExport(r)) { ctl.act { restoreExport(r) }; return@load }
+                if (ctl.repo.isFiling(r)) { ctl.act { applyFiling(r) }; return@load }
                 val csv = runCatching { StatementCsv.parse(r) }.getOrNull()
                 when {
                     csv == null -> ctl.say("Couldn't read that file")
