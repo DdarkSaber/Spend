@@ -444,13 +444,14 @@ fun dailySeries(snap: Snapshot, salaryMonth: Boolean): DailySeries {
         days = (6 downTo 0).map { snap.today.minusDays(it.toLong()) }
         priorDays = days.map { it.minusDays(7) }
     }
-    return DailySeries(days, days.map { (byDay[it] ?: 0L).coerceAtLeast(0) }.toLongArray(), priorDays.map { (byDay[it] ?: 0L).coerceAtLeast(0) }.toLongArray())
+    // A day with more refunds than spending stays below zero, so the total is the same as "This month".
+    return DailySeries(days, days.map { byDay[it] ?: 0L }.toLongArray(), priorDays.map { byDay[it] ?: 0L }.toLongArray())
 }
 
 // ---------------------------------------------------------------- hero chart (Firnhold)
 
 /** Bucketed spend for the hero: bars per bucket, optional same-length prior period for the faded bars and grey line. */
-class HeroSeries(val labels: List<String>, val now: LongArray, val prior: LongArray?, val rangeLabel: String, val from: java.time.LocalDate,
+class HeroSeries(val labels: List<String>, val now: LongArray, val prior: LongArray?, val rangeLabel: String,
     /** How each bar compares with a usual day or month. */
     val heat: List<Float> = emptyList())
 
@@ -461,18 +462,18 @@ fun heroSeries(snap: Snapshot, range: Int): HeroSeries = when (range) {
             if (range == 0) day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)
             else if (i == 0 || (i + 1) % 7 == 0 || i == d.days.lastIndex) "${day.dayOfMonth}" else ""
         }
-        HeroSeries(labels, d.now, d.prior, "${d.days.first().format(shortDate)} – ${d.days.last().format(shortDate)}".uppercase(), d.days.first(), d.days.map(snap::dayHeat))
+        HeroSeries(labels, d.now, d.prior, "${d.days.first().format(shortDate)} – ${d.days.last().format(shortDate)}".uppercase(), d.days.map(snap::dayHeat))
     }
     else -> {
         // 2 = last four months; 3 = every month since the first payment, labelled by year.
         val all = range >= 3
         val cycles = (if (all) Ledger.cyclesSince(snap.today, snap.txns, snap.txns.minOfOrNull { it.day }) else Ledger.cycles(snap.today, snap.txns, 4)).reversed()
-        val totals = cycles.map { r -> snap.txns.filter { it.day in r }.sumOf(SpendView::mine).coerceAtLeast(0) }
+        val totals = cycles.map { r -> snap.txns.filter { it.day in r }.sumOf(SpendView::mine) }
         HeroSeries(
             if (all) cycles.mapIndexed { k, r -> if (k == 0 || r.start.year != cycles[k - 1].start.year) r.start.year.toString() else "" }
             else cycles.mapIndexed { k, r -> if (k == cycles.lastIndex) "Now" else cycleMonth(r.start) },
             totals.toLongArray(), null,
-            "${cycles.first().start.format(shortDate)} – ${snap.today.format(shortDate)}".uppercase(), cycles.first().start,
+            "${cycles.first().start.format(shortDate)} – ${snap.today.format(shortDate)}".uppercase(),
             cycles.mapIndexed { k, r -> snap.monthHeat(r.start, totals[k]) },
         )
     }
@@ -513,7 +514,7 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier, mood: Color = L
                 androidx.compose.ui.graphics.Brush.radialGradient(listOf(tone.copy(alpha = 0.18f), Color.Transparent), center = glowCenter, radius = size.width * 0.7f),
                 radius = size.width * 0.7f, center = glowCenter,
             )
-            fun ly(v: Long) = lineBottom - (lineBottom - lineTop) * (v / lineMax)
+            fun ly(v: Long) = lineBottom - (lineBottom - lineTop) * (v.coerceAtLeast(0) / lineMax)
             fun by(v: Long) = barBottom - (barBottom - barTop) * (v / barMax)
             listOf(lineMax / 1.08f, lineMax / 1.08f / 2).forEach { v ->
                 val yy = ly(v.toLong())

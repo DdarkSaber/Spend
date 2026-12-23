@@ -1589,15 +1589,6 @@ class Repo(val store: Store) {
         for (s in com.girish.expensetracker.ui.DemoData.messages()) {
             if (store.insertSms(s.sender, s.body, s.at.atZone(zone).toInstant().toEpochMilli())) n++
         }
-        // A few payments filed for family, so its pages have something to show.
-        val out = snapshot().rows.filter { it.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT }
-        fun family(who: String, what: String?, pick: (Row) -> Boolean) = out.filter(pick).let {
-            fileAll(it, com.girish.expensetracker.core.SpendView.FOR_FAMILY, null)
-            setTags(it, com.girish.expensetracker.core.SpendView.familyTag(who, what))
-        }
-        family("Sister", null) { it.txn.parsed.counterparty.orEmpty().startsWith("ALICE") }
-        family("Brother", "Card") { it.txn.parsed.source.last4 == "8888" }
-        family(com.girish.expensetracker.core.SpendView.HOME, "Home things") { it.txn.parsed.counterparty.orEmpty().contains("CROMA") }
         return n
     }
 }

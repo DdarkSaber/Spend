@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1
+
+- Home: the top shows one total and one comparison; the second amount under it is gone
+- Fixed: Home's top total was a little high when a day had more refunds than spending
+
 ## 2.2.0
 
 **New**

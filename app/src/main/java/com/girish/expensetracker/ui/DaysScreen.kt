@@ -146,9 +146,6 @@ internal fun DaysScreen(
                         if (prior != null && prior > 0) "vs ${rupees(prior)} ${if (range == 0) "the week before" else "last month"}" else hero.rangeLabel.lowercase(),
                         style = MaterialTheme.typography.bodySmall, color = t.ink2,
                     )
-                    // The chart is own spend, so weeks and months compare fairly; what went to family is said beside it.
-                    val family = remember(snap, hero) { snap.txns.filter { it.day in hero.from..snap.today }.sumOf(SpendView::family) }
-                    if (family > 0) Text("+ ${rupees(family)} for family", style = MaterialTheme.typography.bodyLarge, color = t.ink2)
                 }
             }
             item { HeroChart(hero, mood = t.moodInk(maxOf(snap.left?.heat ?: 0f, snap.todayHeat))) }
@@ -218,7 +215,7 @@ internal fun DaysScreen(
                     rupees(dayTotals[selected] ?: 0L),
                 )
                 val dayFamily = rows.sumOf { SpendView.family(it.txn) }
-                if (dayFamily > 0) Text("+ ${rupees(dayFamily)} for family", style = MaterialTheme.typography.bodyLarge, color = t.ink2, modifier = Modifier.padding(bottom = 8.dp))
+                if (dayFamily > 0) Text("+ ${rupees(dayFamily)} for family", style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(bottom = 8.dp))
                 if (rows.isEmpty()) {
                     Text(
                         if (selected == snap.today) "Nothing spent yet today." else "No transactions on this day.",
