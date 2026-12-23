@@ -14,7 +14,7 @@
 &nbsp;&nbsp;
 <img src="docs/screenshots/month.png" width="230" alt="Month: where the money went">
 &nbsp;&nbsp;
-<img src="docs/screenshots/year.png" width="230" alt="Year: month by month">
+<img src="docs/screenshots/left.png" width="230" alt="Left this month, and the bills to come">
 
 <sub>Demo data</sub>
 
@@ -23,7 +23,7 @@
 ## What it does
 
 - **Reads your bank SMS** and keeps today and this month in the notification shade
-- **Shows where it went**, by day, month and year, with family kept apart
+- **Shows where it went**, by day, month and year, and by shop, tag or trip
 - **Tells you what's left** this month, and which bills are coming
 - **Splits with friends** and remembers who owes you
 - **Counts once**: card bills, own transfers and repeated SMS are left out
