@@ -155,7 +155,7 @@ internal fun SourceSheet(snap: Snapshot, source: Source, onDismiss: () -> Unit, 
             if (isCard && accounts.isNotEmpty()) {
                 Text("Debit card of an account?", style = MaterialTheme.typography.titleSmall, color = t.ink)
                 if (linked == null && accounts.size == 1) {
-                    Text("If this is the debit card of ${sourceLabel(accounts.single())}, link it so its spends show under the account and count once.",
+                    Text("Is this the debit card of ${sourceLabel(accounts.single())}? Link it so its spends count once.",
                         style = MaterialTheme.typography.bodySmall, color = t.ink3)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

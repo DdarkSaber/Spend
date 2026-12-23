@@ -5,7 +5,7 @@ import java.time.LocalDate
 /**
  * The one-time history file (JSONL). First line: {"format":"spend-archive","v":1}. Then one item per line:
  *  - {"t":"alert","channel":"archive:…","sender":"TC-SBICRD-T","body":"…","at":epochMs}  -> stored like an SMS
- *  - {"t":"row","channel":"archive:…","bank":"HDFC","last4":"5190","type":"ACCOUNT","day":"2026-04-16",
+ *  - {"t":"row","channel":"archive:…","bank":"HDFC","last4":"1234","type":"ACCOUNT","day":"2026-04-16",
  *     "amountPaise":120015,"debit":true,"description":"…"}                             -> a statement row
  * An alert without a date is rejected (never stamped "today"); so is anything else malformed, with its line number.
  */

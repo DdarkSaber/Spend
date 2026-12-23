@@ -22,21 +22,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.girish.expensetracker.data.PhoneBackup
 import com.girish.expensetracker.data.Row
 
 // ---------------------------------------------------------------- setup
 
 @Composable
-internal fun SetupScreen(setup: Setup, onRequest: () -> Unit, onAppSettings: () -> Unit, onBattery: () -> Unit) {
+internal fun SetupScreen(setup: Setup, onRequest: () -> Unit, onAppSettings: () -> Unit, onBattery: () -> Unit, onRestore: (() -> Unit)? = null) {
     val t = LocalTones.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Gap(24.dp)
             Text("Spend", style = MaterialTheme.typography.displayMedium, color = t.ink)
             Text(
-                "Your spending, read from bank SMS on this phone. Nothing leaves it: the app has no internet access.",
+                "Your spending, read from bank SMS on this phone. The app has no internet access.",
                 style = MaterialTheme.typography.bodyLarge, color = t.ink2, modifier = Modifier.padding(top = 8.dp),
             )
+        }
+        if (PhoneBackup.back != PhoneBackup.Back.NOTHING) item {
+            Panel {
+                Text(
+                    if (PhoneBackup.back == PhoneBackup.Back.RESTORED) "Your data is back. Grant the permissions below to carry on." else "Your phone brought back a Spend backup, but it couldn't be opened. It was kept. You can restore from a backup file below.",
+                    style = MaterialTheme.typography.titleMedium, color = if (PhoneBackup.back == PhoneBackup.Back.RESTORED) t.good else t.warn,
+                )
+            }
         }
         item {
             Panel {
@@ -52,7 +61,7 @@ internal fun SetupScreen(setup: Setup, onRequest: () -> Unit, onAppSettings: () 
                     }
                 }
                 Gap(6.dp)
-                Text("No internet permission, no account, no ads. Your SMS never leave the phone.", style = MaterialTheme.typography.labelMedium, color = t.ink)
+                Text("No internet permission, no account, no ads. An encrypted copy goes to your phone's Google backup; turn it off in More.", style = MaterialTheme.typography.labelMedium, color = t.ink)
             }
         }
         item {
@@ -65,10 +74,11 @@ internal fun SetupScreen(setup: Setup, onRequest: () -> Unit, onAppSettings: () 
             }
         }
         item { PrimaryButton("Grant permissions", onRequest) }
+        if (onRestore != null) item { SecondaryButton("I have a backup: restore it", onRestore, Modifier.fillMaxWidth()) }
         if (!setup.batteryUnrestricted) item { SecondaryButton("Allow running in background", onBattery, Modifier.fillMaxWidth()) }
         item {
             Text(
-                "SMS greyed out or blocked? Android restricts it for apps installed outside the Play Store: open App info, tap ⋮ (top right), choose “Allow restricted settings”, then tap Grant permissions again.",
+                "SMS greyed out? Open App info, tap ⋮ at the top right, choose “Allow restricted settings”, then grant again.",
                 style = MaterialTheme.typography.bodySmall, color = t.ink3,
             )
             TextButton(onClick = onAppSettings) { Text("Open App info", color = t.accent) }

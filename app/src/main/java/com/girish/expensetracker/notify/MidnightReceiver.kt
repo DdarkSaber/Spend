@@ -18,11 +18,12 @@ class MidnightReceiver : BroadcastReceiver() {
             try {
                 // Bank SMS the receiver missed (the phone stopped it) are read now.
                 runCatching { com.girish.expensetracker.sms.Importer.catchUp(context) }
-                Notifier.refresh(context)
-                // Weekly encrypted backup to the owner's chosen file (e.g. Google Drive), riding on this same wake-up.
-                com.girish.expensetracker.data.AutoBackup.runIfDue(context, (context.applicationContext as com.girish.expensetracker.SpendApp).repo.store)
-                schedule(context)
+                // Each step on its own: a failure in one must not stop the backup or tomorrow's alarm.
+                runCatching { Notifier.refresh(context) }
+                // Nightly encrypted backup (for the phone's Google backup, and the owner's file if one is set), riding on this same wake-up.
+                runCatching { com.girish.expensetracker.data.AutoBackup.runIfDue(context, (context.applicationContext as com.girish.expensetracker.SpendApp).repo.store) }
             } finally {
+                schedule(context)
                 pending.finish()
             }
         }

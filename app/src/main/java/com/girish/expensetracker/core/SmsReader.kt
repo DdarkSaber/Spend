@@ -312,7 +312,7 @@ internal object Layouts {
         Layout(Regex("^(?:Rs\\.?|INR)\\s?$AMT spent (?:on|using) ICICI Bank Card XX(\\d{4}) on (\\d{1,2}-[A-Za-z]{3}-\\d{2}) (?:on|at) (.+?)\\.?\\s*Avl\\s*L(?:imi|m)t", I)) { m ->
             ParsedSms(Template.ICICI_CARD_SPENT, Direction.DEBIT, paise(m[1]), card("ICICI", m[2]), cleanMerchant(m[4]), Dates.parse(m[3]), null, null)
         },
-        // AMAZON PAY INDIA PRIVA refund of Rs 659.00 credited to ICICI Bank Credit Card XX4010 on 17-OCT-25.
+        // AMAZON PAY INDIA PRIVA refund of Rs 659.00 credited to ICICI Bank Credit Card XX1234 on 17-OCT-25.
         Layout(Regex("refund of (?:Rs\\.?|INR)\\s?$AMT credited to ICICI Bank Credit Card XX(\\d{4}) on (\\d{1,2}-[A-Za-z]{3}-\\d{2})", I)) { m ->
             ParsedSms(Template.GENERIC_CARD_REFUND, Direction.CREDIT, paise(m[1]), card("ICICI", m[2]), null, Dates.parse(m[3]), null, null)
         },

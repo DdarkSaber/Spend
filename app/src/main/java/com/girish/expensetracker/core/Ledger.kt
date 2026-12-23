@@ -68,7 +68,7 @@ object Dedupe {
                 countRef(partner.txn, 1)
                 // The kept SMS can take an earlier time and so, without a printed date, an earlier day: file it there,
                 // still in kept order, so later partners are found exactly as a full scan would find them.
-                val newKey = fKey!!.copy(day = partner.txn.day)
+                val newKey = fKey.copy(day = partner.txn.day)
                 if (newKey != fKey) {
                     byFamily[fKey]?.remove(partner)
                     val list = byFamily.getOrPut(newKey) { mutableListOf() }
@@ -225,10 +225,13 @@ object Ledger {
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf(::monthAmount) }
 
-    /** Recurring money (SIPs, lump sums, subscriptions) is left out of the pace line so the 2nd of the month doesn't spike it. */
+    /**
+     * Recurring money (SIPs, lump sums, subscriptions) is left out of the pace line so the 2nd of the month doesn't spike
+     * it, and so is money for family: a month with a big transfer home is no measure of day-to-day spending.
+     */
     fun paceAmount(t: Txn): Long = when (t.kind) {
         Kind.SUBSCRIPTION, Kind.INVESTMENT_SIP, Kind.INVESTMENT_LUMPSUM -> 0
-        else -> ownAmount(t)
+        else -> SpendView.mine(t)
     }
 
     /** Cumulative day-to-day spend from [start] for [days] days: element i is the total through day start+i. */

@@ -1,7 +1,6 @@
 package com.girish.expensetracker.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,7 +70,7 @@ internal fun OwnerSheet(
             item {
                 Text("Your accounts", style = MaterialTheme.typography.headlineSmall, color = t.ink)
                 Text(
-                    "Found in your bank SMS. Switch off anything that isn't yours (a family member's card, an old account).",
+                    "Switch off anything that isn't yours.",
                     style = MaterialTheme.typography.bodyMedium, color = t.ink2,
                 )
             }
@@ -107,7 +106,7 @@ internal fun OwnerSheet(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = t.accent, unfocusedBorderColor = t.edge, focusedTextColor = t.ink, unfocusedTextColor = t.ink, cursorColor = t.accent,
                     ),
-                    supportingText = { Text("Shown on Home. Transfers to this name between your own accounts are never counted as spend.") },
+                    supportingText = { Text("Shown on Home. Moving money to yourself isn't counted as spend.") },
                 )
             }
             item {
@@ -160,6 +159,3 @@ internal fun ReviewSetupCard(owner: Owner, onReview: () -> Unit) {
         ) { Text("Review", style = MaterialTheme.typography.labelLarge) }
     }
 }
-
-@Suppress("unused")
-private val keepColumn: @Composable () -> Unit = { Column {} }

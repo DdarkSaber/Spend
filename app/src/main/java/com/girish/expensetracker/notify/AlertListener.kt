@@ -67,7 +67,7 @@ class AlertListener : NotificationListenerService() {
                     // An offer, an OTP, a phone-number sender or a turned-away SMS is never given a second reading.
                     if (o.gate in setOf("offer", "otp", "phone-sender", "sms-rejected")) refused = true
                 }
-                // Nothing read as an alert: try it as a transaction card (merchant + amount + "Credit Card xx4450").
+                // Nothing read as an alert: try it as a transaction card (merchant + amount + "Credit Card xx6543").
                 // Only Truecaller draws such cards; any other app's text was already read as it stands.
                 if (!passed && !refused && pkg == TRUECALLER) {
                     val day = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()

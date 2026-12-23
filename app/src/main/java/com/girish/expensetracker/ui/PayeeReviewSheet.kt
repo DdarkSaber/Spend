@@ -37,7 +37,7 @@ internal fun PayeeReviewSheet(list: List<PayeeReview>, onDismiss: () -> Unit, on
             item {
                 Text("Shop or person?", style = MaterialTheme.typography.headlineSmall, color = t.ink)
                 Text(
-                    "People count toward People and splits; shops get a category. Likely shops (3+ payments, uneven amounts, never paid you) are pre-ticked.",
+                    "The likely shops are already picked.",
                     style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                 )
             }

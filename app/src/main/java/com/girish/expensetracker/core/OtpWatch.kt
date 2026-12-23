@@ -35,7 +35,7 @@ object OtpWatch {
     private val shapes = listOf(
         // SBI Card: 452620 is the OTP for Trxn. of INR 381.00 at DELIGHTFUL with your credit card ending 4321.
         Regex("OTP for Trxn\\.? of (?:INR|Rs\\.?) ?$AMT at (.+?) with your (?:credit )?card ending (\\d{4})", I) to intArrayOf(1, 2, 3),
-        // ICICI: 894820 is One-Time Password for INR 1664.00 transaction towards AMAZON using ICICI Bank Credit Card XX9999.
+        // ICICI: 123456 is One-Time Password for INR 1664.00 transaction towards AMAZON using ICICI Bank Credit Card XX1234.
         Regex("(?:One[- ]Time Password|OTP) for (?:INR|Rs\\.?) ?$AMT transaction towards (.+?) using .{0,30}?Card XX(\\d{4})", I) to intArrayOf(1, 2, 3),
         // HDFC: OTP is 123456 for txn of INR 500.00 at AMAZON on HDFC Bank card ending 1234.
         Regex("(?:OTP|One[- ]Time Password).{0,30}? for (?:txn|transaction|trxn)\\.? of (?:INR|Rs\\.?) ?$AMT at (.+?) on .{0,30}?card ending (\\d{4})", I) to intArrayOf(1, 2, 3),

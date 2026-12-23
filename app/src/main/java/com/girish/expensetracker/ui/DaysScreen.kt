@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.Ledger
+import com.girish.expensetracker.core.SpendView
 import com.girish.expensetracker.data.Row
 import com.girish.expensetracker.data.Snapshot
 import java.time.LocalDate
@@ -67,6 +68,8 @@ internal fun DaysScreen(
     onFixAlerts: () -> Unit = {},
     backupWarning: String? = null,
     onBackup: () -> Unit = {},
+    onLeft: () -> Unit = {},
+    onWeek: () -> Unit = {},
     onForeign: (com.girish.expensetracker.core.Unusual) -> Unit = {},
     onDismissLook: (com.girish.expensetracker.core.Unusual) -> Unit = {},
 ) {
@@ -79,11 +82,11 @@ internal fun DaysScreen(
     val earliest = remember(snap) { YearMonth.from(snap.rows.minOfOrNull { it.txn.day }?.coerceAtMost(snap.today) ?: snap.today) }
     var yearsOpen by remember { mutableStateOf(false) }
     val perDay = remember(snap) { snap.rows.groupBy { it.txn.day } }
-    val dayTotals = remember(snap) { perDay.mapValues { (_, rows) -> rows.sumOf { Ledger.ownAmount(it.txn) } } }
+    val dayTotals = remember(snap) { perDay.mapValues { (_, rows) -> rows.sumOf { SpendView.mine(it.txn) } } }
     val rows = perDay[selected].orEmpty().sortedByDescending { it.txn.receivedAt }
     val hero = remember(snap, range) { heroSeries(snap, range) }
     val p = remember(snap) { pace(snap) }
-    val week = remember(snap) { dailySeries(snap, salaryMonth = false) }
+    val week = remember(snap) { com.girish.expensetracker.core.WeekRecaps.of(snap.txns, com.girish.expensetracker.core.WeekRecaps.monday(snap.today), snap.today, snap.fixedCosts) }
     val monthSeries = remember(snap) { dailySeries(snap, salaryMonth = true) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = screenPadding, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -143,9 +146,12 @@ internal fun DaysScreen(
                         if (prior != null && prior > 0) "vs ${rupees(prior)} ${if (range == 0) "the week before" else "last month"}" else hero.rangeLabel.lowercase(),
                         style = MaterialTheme.typography.bodySmall, color = t.ink2,
                     )
+                    // The chart is own spend, so weeks and months compare fairly; what went to family is said beside it.
+                    val family = remember(snap, hero) { snap.txns.filter { it.day in hero.from..snap.today }.sumOf(SpendView::family) }
+                    if (family > 0) Text("+ ${rupees(family)} for family", style = MaterialTheme.typography.bodyLarge, color = t.ink2)
                 }
             }
-            item { HeroChart(hero) }
+            item { HeroChart(hero, mood = t.moodInk(maxOf(snap.left?.heat ?: 0f, snap.todayHeat))) }
         }
         item {
             Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
@@ -157,21 +163,25 @@ internal fun DaysScreen(
             val avg = monthSeries.total / monthSeries.days.size.coerceAtLeast(1)
             val priorAvg = monthSeries.priorTotal / monthSeries.days.size.coerceAtLeast(1)
             val largest = androidx.compose.runtime.remember(snap) {
-                snap.txns.filter { it.day >= snap.cycleStart && Ledger.ownAmount(it) > 0 }.maxByOrNull(Ledger::ownAmount)
+                snap.txns.filter { it.day >= snap.cycleStart && SpendView.mine(it) > 0 }.maxByOrNull(SpendView::mine)
             }
             val (paidBack, payments) = androidx.compose.runtime.remember(snap) {
                 val month = snap.rows.filter { it.txn.day >= snap.cycleStart }.map { Ledger.monthAmount(it.txn) }
                 month.filter { it < 0 }.sumOf { -it } to month.count { it > 0 }
             }
             val diff = p.nowToday - p.lastSameDay
+            val familyMonth = remember(snap) { snap.txns.filter { it.day in snap.cycleStart..snap.today }.sumOf(SpendView::family) }
             StatGrid(
                 listOf(
-                    Stat("Today", rupees(snap.todayTotal), sub = count(rowsToday(snap), "payment"), highlight = true),
-                    Stat("This month", rupees(snap.monthTotal), sub = "since ${snap.cycleStart.format(dayMonth)}", up = if (p.hasLast) diff > 0 else null),
-                    Stat("Avg per day", rupees(avg), sub = if (priorAvg > 0) "${rupees(priorAvg)} last month" else null, up = if (priorAvg > 0) avg > priorAvg else null),
-                    Stat("This week", rupees(week.total), sub = if (week.priorTotal > 0) "${rupees(week.priorTotal)} week before" else null, up = if (week.priorTotal > 0) week.total > week.priorTotal else null),
-                    Stat("Largest purchase", largest?.let { rupees(Ledger.ownAmount(it)) } ?: "–",
-                        sub = largest?.let { (it.parsed.counterparty?.take(18)?.let { c -> "$c · " } ?: "") + it.day.format(dayMonth) }),
+                    Stat("Today", rupees(snap.todayTotal), sub = count(rowsToday(snap), "payment"), highlight = true, fill = t.mood(snap.todayHeat)),
+                    Stat("This month", rupees(snap.monthTotal), sub = familyMonth.takeIf { it > 0 }?.let { "+ ${rupees(it)} family" } ?: "since ${snap.cycleStart.format(dayMonth)}", up = if (p.hasLast) diff > 0 else null),
+                    snap.left?.let { l ->
+                        if (l.paise < 0) Stat(if (l.isBudget) "Over your budget" else "Over your usual", rupees(-l.paise), sub = "this month", valueColor = t.overInk, onClick = onLeft)
+                        else Stat("Left this month", rupees(l.paise), sub = if (l.daysLeft > 1) "about ${rupees(l.perDay)} a day" else "last day", onClick = onLeft)
+                    } ?: Stat("Avg per day", rupees(avg), sub = if (priorAvg > 0) "${rupees(priorAvg)} last month" else null, up = if (priorAvg > 0) avg > priorAvg else null),
+                    Stat("This week", rupees(week.total), sub = week.before?.let { if (it == week.total) "same so far" else "${rupees(kotlin.math.abs(week.total - it))} ${if (week.total <= it) "less" else "more"} so far" } ?: "since Monday", onClick = onWeek),
+                    Stat("Largest purchase", largest?.let { rupees(SpendView.mine(it)) } ?: "–",
+                        sub = largest?.let { it.day.format(dayMonth) + (it.parsed.counterparty?.let { c -> " · $c" } ?: "") }),
                     lastSalary(snap)?.let { s -> Stat("Salary", rupees(s.txn.amountPaise), sub = "credited ${s.txn.day.format(dayMonth)}") }
                         ?: Stat("Paid back", rupees(paidBack), sub = count(payments, "payment") + " out"),
                 ),
@@ -180,9 +190,9 @@ internal fun DaysScreen(
         item {
             Panel {
                 PanelHeader("Calendar", chevron = true) {
-                    RoundIcon(Icons.Outlined.Insights, "Spending habits", onHabits, size = 34.dp)
-                    RoundIcon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous month", { if (month > earliest) month = month.minusMonths(1) }, size = 34.dp)
-                    RoundIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next month", { if (month < YearMonth.from(snap.today)) month = month.plusMonths(1) }, size = 34.dp)
+                    RoundIcon(Icons.Outlined.Insights, "Spending habits", onHabits, size = 44.dp)
+                    RoundIcon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous month", { if (month > earliest) month = month.minusMonths(1) }, size = 44.dp)
+                    RoundIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next month", { if (month < YearMonth.from(snap.today)) month = month.plusMonths(1) }, size = 44.dp)
                 }
                 val latest = YearMonth.from(snap.today)
                 val years = (latest.year downTo earliest.year).toList()
@@ -198,7 +208,7 @@ internal fun DaysScreen(
                         yearsOpen = false
                     }
                 }
-                Calendar(month, dayTotals, selected, snap.today) { selected = it }
+                Calendar(month, dayTotals, snap::dayHeat, selected, snap.today) { selected = it }
             }
         }
         item {
@@ -207,6 +217,8 @@ internal fun DaysScreen(
                     if (selected == snap.today) "Today" else selected.format(DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)),
                     rupees(dayTotals[selected] ?: 0L),
                 )
+                val dayFamily = rows.sumOf { SpendView.family(it.txn) }
+                if (dayFamily > 0) Text("+ ${rupees(dayFamily)} for family", style = MaterialTheme.typography.bodyLarge, color = t.ink2, modifier = Modifier.padding(bottom = 8.dp))
                 if (rows.isEmpty()) {
                     Text(
                         if (selected == snap.today) "Nothing spent yet today." else "No transactions on this day.",
@@ -240,10 +252,10 @@ private fun YearPicker(years: List<Int>, current: Int, onPick: (Int) -> Unit) {
     }
 }
 
-private fun rowsToday(snap: Snapshot) = snap.rows.count { it.txn.day == snap.today && Ledger.ownAmount(it.txn) > 0 }
+private fun rowsToday(snap: Snapshot) = snap.rows.count { it.txn.day == snap.today && SpendView.mine(it.txn) > 0 }
 
 @Composable
-private fun Calendar(month: YearMonth, totals: Map<LocalDate, Long>, selected: LocalDate, today: LocalDate, onPick: (LocalDate) -> Unit) {
+private fun Calendar(month: YearMonth, totals: Map<LocalDate, Long>, heat: (LocalDate) -> Float, selected: LocalDate, today: LocalDate, onPick: (LocalDate) -> Unit) {
     val t = LocalTones.current
     val lead = month.atDay(1).dayOfWeek.value - 1 // Monday first
     val cells = lead + month.lengthOfMonth()
@@ -271,7 +283,7 @@ private fun Calendar(month: YearMonth, totals: Map<LocalDate, Long>, selected: L
                     val fill by animateColorAsState(
                         when {
                             isSel -> t.ink
-                            amount > 0 -> t.accent.copy(alpha = 0.10f + 0.55f * shade)
+                            amount > 0 -> t.mood(heat(date)).copy(alpha = 0.10f + 0.55f * shade)
                             else -> t.section
                         }, tween(220), label = "day",
                     )
@@ -288,7 +300,7 @@ private fun Calendar(month: YearMonth, totals: Map<LocalDate, Long>, selected: L
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text("$dayNum", style = MaterialTheme.typography.labelLarge, color = ink)
-                        if (amount != 0L) Text(compact(amount), style = DataLabel.copy(letterSpacing = 0.sp()), color = ink.copy(alpha = 0.75f), maxLines = 1)
+                        if (amount != 0L) Text(compact(amount), style = DataLabel.copy(letterSpacing = 0.sp()), color = ink.copy(alpha = 0.75f), maxLines = 1, autoSize = fitting(DataLabel))
                     }
                 }
             }

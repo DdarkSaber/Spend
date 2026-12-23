@@ -15,10 +15,10 @@ object SpendExport {
 
     private const val HEADER = "date,time,kind,category,payee,source,amount_rupees"
 
-    fun isExport(text: String): Boolean = text.trimStart('﻿').lineSequence().firstOrNull()?.trim()?.startsWith(HEADER) == true
+    fun isExport(text: String): Boolean = text.trimStart('\uFEFF').lineSequence().firstOrNull()?.trim()?.startsWith(HEADER) == true
 
     fun parse(text: String): Result {
-        val lines = text.trimStart('﻿').lineSequence().map { it.trimEnd('\r') }.filter { it.isNotBlank() }.drop(1).toList()
+        val lines = text.trimStart('\uFEFF').lineSequence().map { it.trimEnd('\r') }.filter { it.isNotBlank() }.drop(1).toList()
         val rows = mutableListOf<Entry>()
         var skipped = 0
         for (line in lines) {

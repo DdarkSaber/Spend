@@ -116,6 +116,7 @@ internal fun PeopleScreen(
     onReviewPayees: () -> Unit = {},
     onDismissReview: () -> Unit = {},
     onTheyPaid: () -> Unit = {},
+    onSettleUp: () -> Unit = {},
     onSettleIOwe: (com.girish.expensetracker.core.Debt) -> Unit = {},
     onOpen: (Person) -> Unit,
 ) {
@@ -175,7 +176,12 @@ internal fun PeopleScreen(
                 }
             }
         }
-        item { SecondaryButton("They paid for me", onTheyPaid, Modifier.fillMaxWidth()) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("They paid for me", onTheyPaid, Modifier.fillMaxWidth())
+                SecondaryButton("Settled in GPay or Splitwise", onSettleUp, Modifier.fillMaxWidth())
+            }
+        }
         if (snap.debts.isNotEmpty() || snap.iOwe.isNotEmpty()) item { OwedPanel(snap.debts, onSettle, snap.iOwe, onSettleIOwe) }
         if (all.isEmpty()) item {
             Panel { Text("No payments to people yet. UPI payments to a name appear here.", style = MaterialTheme.typography.bodyMedium, color = t.ink2) }
@@ -228,7 +234,7 @@ private fun PeopleGroup(title: String, list: List<Person>, debts: List<com.giris
 // ---------------------------------------------------------------- detail
 
 @Composable
-internal fun PersonScreen(snap: Snapshot, person: Person, onBack: () -> Unit, onRow: (Row) -> Unit, onMarkShop: (Person) -> Unit, onTheyPaid: () -> Unit = {}) {
+internal fun PersonScreen(snap: Snapshot, person: Person, onBack: () -> Unit, onRow: (Row) -> Unit, onMarkShop: (Person) -> Unit, onTheyPaid: () -> Unit = {}, onSettleUp: () -> Unit = {}) {
     val t = LocalTones.current
     var range by remember { mutableStateOf(0) } // 0 this month, 1 last 3 months, 2 all time
     val cycles = remember(snap) { Ledger.cycles(snap.today, snap.txns, 3) }
@@ -277,6 +283,8 @@ internal fun PersonScreen(snap: Snapshot, person: Person, onBack: () -> Unit, on
                 )
                 Gap(10.dp)
                 SecondaryButton("They paid for me", onTheyPaid, Modifier.fillMaxWidth())
+                Gap(8.dp)
+                SecondaryButton("Settled in GPay or Splitwise", onSettleUp, Modifier.fillMaxWidth())
             }
         }
         item { Segmented(listOf("This month", "3 months", "All time"), range, { range = it }) }
@@ -321,16 +329,18 @@ private fun PersonTxn(r: Row, onRow: (Row) -> Unit) {
     val t = LocalTones.current
     val x = r.txn
     val incoming = x.kind == Kind.PERSON_CREDIT
+    val selection = LocalSelection.current?.takeIf { r.key != null }
     ListRow(
         title = if (incoming) "Paid you" else "You paid",
         subtitle = "${x.day.format(dm)}, ${x.receivedAt.toLocalTime().withSecond(0).withNano(0)} · ${sourceLabel(x.parsed.source)} · ${x.parsed.counterparty}",
         leading = {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(if (incoming) t.good.copy(alpha = 0.15f) else t.raised), contentAlignment = Alignment.Center) {
+            if (selection != null && r in selection) Ticked() else Box(Modifier.size(36.dp).clip(CircleShape).background(if (incoming) t.good.copy(alpha = 0.15f) else t.raised), contentAlignment = Alignment.Center) {
                 Text(if (incoming) "↓" else "↑", style = MaterialTheme.typography.titleMedium, color = if (incoming) t.good else t.ink)
             }
         },
         trailing = { Text((if (incoming) "+" else "") + rupeesExact(x.amountPaise), style = AmountStyle, color = if (incoming) t.good else t.ink) },
-        onClick = { onRow(r) },
+        onClick = { if (selection?.active == true) selection.toggle(r) else onRow(r) },
+        onLongClick = selection?.let { s -> { s.toggle(r) } },
     )
 }
 
@@ -392,7 +402,7 @@ private fun GroupsView(snap: Snapshot, all: List<Person>, onGroup: (com.girish.e
             Panel {
                 Text("No groups yet", style = MaterialTheme.typography.titleMedium, color = t.ink)
                 Text(
-                    "Make one for the people you split with most, like flatmates. When you split a payment, pick the group and everyone is added at once.",
+                    "For people you often split with, like flatmates.",
                     style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(top = 4.dp),
                 )
             }

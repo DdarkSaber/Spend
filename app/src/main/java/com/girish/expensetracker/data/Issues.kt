@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * "Report this payment": the owner taps what looks wrong on a payment's sheet, and everything needed to see why the
- * app read it that way is saved as one JSON line in getExternalFilesDir("audit")/issues.jsonl. The file goes into the
+ * app read it that way is saved as one JSON line in the app's private storage (audit/issues.jsonl). The file goes into the
  * debug bundle; nothing is sent anywhere by the app.
  */
 object Issues {

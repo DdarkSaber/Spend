@@ -23,7 +23,7 @@ internal fun TransfersSheet(list: List<TransferPair>, onDismiss: () -> Unit, onU
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Text("Transfers found", style = MaterialTheme.typography.headlineSmall, color = t.ink) }
             item {
-                Text("The same amount left one of your accounts and arrived on another within 2 days, so neither counts as spend or money in. If a pair is really two different payments, undo it.",
+                Text("Money moved between your own accounts, so not counted. Undo a pair that was really two payments.",
                     style = MaterialTheme.typography.bodySmall, color = t.ink2)
             }
             if (list.isEmpty()) item { Text("No transfers paired.", style = MaterialTheme.typography.bodyMedium, color = t.ink2) }

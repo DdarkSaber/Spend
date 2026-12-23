@@ -1,16 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Keep all data on the device: no cloud backup, no device-to-device transfer. -->
+<!-- Android's own phone backup copies two things: the nightly encrypted copy (data/PhoneBackup.kt) and the small key
+     that opens it (data/BackupKey.kt). The database itself and the settings files are never included. They go to the
+     cloud only when the phone can encrypt them with the screen lock. -->
 <data-extraction-rules>
-    <cloud-backup>
-        <exclude domain="root" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="file" />
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="file" path="backup_key/" />
+        <include domain="file" path="phone_backup/" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="root" />
-        <exclude domain="database" />
-        <exclude domain="sharedpref" />
-        <exclude domain="file" />
+        <include domain="file" path="backup_key/" />
+        <include domain="file" path="phone_backup/" />
     </device-transfer>
 </data-extraction-rules>

@@ -64,27 +64,41 @@ data class Forecast(
 
 object Forecasts {
 
-    fun of(txns: List<Txn>, cycleStart: LocalDate, today: LocalDate, fixed: List<FixedCost>): Forecast {
-        val keys = fixed.associateBy { it.key }
+    private val onceAMonth = setOf("Rent", "Bills", "Bills & EMI", "Subscriptions")
+
+    /**
+     * [t] is this fixed cost being paid. A person is matched by name across IDs, and only a payment of about the usual
+     * size counts (a ₹545 split to the landlord-flatmate is everyday spending, not this month's rent).
+     */
+    fun pays(t: Txn, f: FixedCost): Boolean {
+        val same = FixedCosts.key(t) == f.key || (t.payeeType == PayeeType.PERSON && t.parsed.counterparty?.let { People.same(it, f.name) } == true)
+        return same && Ledger.monthAmount(t) >= f.typicalPaise / 2
+    }
+
+    /**
+     * Rent, bills and subscriptions come once a month even when no pattern was learned for them, so they are counted as
+     * they are and never spread over days or weeks.
+     */
+    fun monthly(t: Txn, fixed: List<FixedCost>): Boolean = t.kind == Kind.SUBSCRIPTION || t.category in onceAMonth || fixed.any { pays(t, it) }
+
+    fun of(txns: List<Txn>, cycleStart: LocalDate, today: LocalDate, allFixed: List<FixedCost>): Forecast {
+        // SIPs and family payments aren't own spend, so one still to come can't raise the forecast either.
+        val fixed = allFixed.filter { !Ledger.notMine(it.category) && it.category != SpendView.FOR_FAMILY }
         val end = cycleStart.plusMonths(1).minusDays(1)
         val inCycle = txns.filter { it.day in cycleStart..today }
-        // A fixed cost to a person is matched by name across IDs, and only a payment of about the usual size counts
-        // (a ₹545 split to the landlord-flatmate is everyday spending, not this month's rent).
-        fun fixedOf(t: Txn): FixedCost? = fixed.firstOrNull { f ->
-            val same = FixedCosts.key(t) == f.key || (t.payeeType == PayeeType.PERSON && t.parsed.counterparty?.let { People.same(it, f.name) } == true)
-            same && Ledger.monthAmount(t) >= f.typicalPaise / 2
-        }
-        val fixedPaid = inCycle.filter { fixedOf(it) != null }
+        fun fixedOf(t: Txn) = fixed.firstOrNull { pays(t, it) }
+        fun monthly(t: Txn) = monthly(t, fixed)
+        val fixedPaid = inCycle.filter { monthly(it) }
         val paidKeys = fixedPaid.mapNotNull { fixedOf(it)?.key }.toSet()
         val toCome = fixed.filter { it.key !in paidKeys }
         // Everyday spending: what's left after fixed costs and lump-sum investments (those don't repeat by the day).
-        val everyday = inCycle.filter { fixedOf(it) == null && it.kind != Kind.INVESTMENT_LUMPSUM }.sumOf(Ledger::ownAmount).coerceAtLeast(0)
+        val everyday = inCycle.filter { !monthly(it) && it.kind != Kind.INVESTMENT_LUMPSUM }.sumOf(SpendView::mine).coerceAtLeast(0)
         val elapsed = (ChronoUnit.DAYS.between(cycleStart, today) + 1).toInt().coerceAtLeast(1)
         val left = ChronoUnit.DAYS.between(today, end).toInt().coerceAtLeast(0)
         val perDay = everyday / elapsed
         // The forecast is of the owner's own spend: investments and money to family are not in it.
         val lumps = 0L
-        val fixedPaidSum = fixedPaid.sumOf(Ledger::ownAmount)
+        val fixedPaidSum = fixedPaid.sumOf(SpendView::mine)
         return Forecast(
             totalPaise = fixedPaidSum + toCome.sumOf { it.typicalPaise } + everyday + perDay * left + lumps,
             fixedPaise = fixedPaidSum + toCome.sumOf { it.typicalPaise },
@@ -111,7 +125,7 @@ data class HabitsReport(
 object Habits {
 
     fun everyday(t: Txn, fixedKeys: Set<String>) =
-        (t.kind == Kind.SPEND || t.kind == Kind.SUBSCRIPTION) && FixedCosts.key(t) !in fixedKeys && t.category != "Rent"
+        (t.kind == Kind.SPEND || t.kind == Kind.SUBSCRIPTION) && !SpendView.isFamily(t) && FixedCosts.key(t) !in fixedKeys && t.category != "Rent"
 
     fun of(txns: List<Txn>, fixed: List<FixedCost>, today: LocalDate, days: Long = 84): HabitsReport {
         val from = today.minusDays(days - 1)

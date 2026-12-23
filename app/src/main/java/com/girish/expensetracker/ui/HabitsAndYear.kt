@@ -7,6 +7,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,10 +57,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.girish.expensetracker.core.Forecast
-import com.girish.expensetracker.core.Ledger
+import com.girish.expensetracker.core.SpendView
 import com.girish.expensetracker.core.NewRecurring
 import com.girish.expensetracker.core.Streak
-import com.girish.expensetracker.core.normalizeName
 import com.girish.expensetracker.data.Snapshot
 import java.io.File
 import java.time.DayOfWeek
@@ -69,7 +71,7 @@ import java.util.Locale
 
 /** Where this month is heading: fixed costs (paid and still to come) plus everyday spending at today's pace. */
 @Composable
-internal fun ForecastPanel(f: Forecast) {
+internal fun ForecastPanel(f: Forecast, onLeft: () -> Unit = {}) {
     val t = LocalTones.current
     Panel {
         PanelHeader("Month-end forecast", "${count(f.daysLeft, "day")} left")
@@ -86,22 +88,14 @@ internal fun ForecastPanel(f: Forecast) {
                 Text("everyday spending so far", style = MaterialTheme.typography.labelMedium, color = t.ink2)
             }
         }
-        if (f.stillToCome.isNotEmpty()) {
-            Gap(12.dp)
-            Hairline()
-            Text("Still to come · ${rupees(f.toComePaise)}", style = MaterialTheme.typography.titleSmall, color = t.ink, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-            f.stillToCome.take(5).forEach { c ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Swatch(paintFor(c.category)); Spacer(Modifier.width(8.dp))
-                    Text(c.name, style = MaterialTheme.typography.bodyMedium, color = t.ink, modifier = Modifier.weight(1f), maxLines = 1)
-                    Text("~${rupees(c.typicalPaise)} · ${c.usualDay}${ordinal(c.usualDay)}", style = MaterialTheme.typography.bodySmall, color = t.ink2)
-                }
-            }
+        Gap(12.dp)
+        Hairline()
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClick = onLeft), verticalAlignment = Alignment.CenterVertically) {
+            Text("What's still to come", style = MaterialTheme.typography.bodyLarge, color = t.ink, modifier = Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = t.ink2)
         }
     }
 }
-
-private fun ordinal(d: Int) = if (d in 11..13) "th" else when (d % 10) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }
 
 // ---------------------------------------------------------------- habits (its own page, from Home's calendar)
 
@@ -111,7 +105,7 @@ internal fun HabitsScreen(snap: Snapshot, onBack: () -> Unit) {
     val h = snap.habits
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Row(Modifier.padding(top = 16.dp)) { RoundIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack) } }
-        item { ScreenTitle("Habits", "Everyday spending, last 12 weeks · rent, bills and SIPs left out") }
+        item { ScreenTitle("Habits", "Everyday spending, last 12 weeks · rent, bills, SIPs and family left out") }
         item {
             Panel {
                 PanelHeader("Every day")
@@ -194,7 +188,7 @@ internal fun StreakSheet(s: Streak, custom: Boolean, onDismiss: () -> Unit, onSa
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Low-spend streak", style = MaterialTheme.typography.headlineSmall, color = t.ink)
-            Text("Days in a row with everyday spending at or under your limit. Rent, bills and SIPs don't count against it.",
+            Text("Days in a row under your limit. Rent, bills and SIPs don't count.",
                 style = MaterialTheme.typography.bodyMedium, color = t.ink2)
             StatGrid(listOf(Stat("Now", count(s.current, "day"), highlight = true), Stat("Best", count(s.best, "day"), sub = "last 12 weeks")))
             OutlinedTextField(
@@ -229,89 +223,22 @@ internal fun NewRecurringPanel(items: List<NewRecurring>) {
 
 // ---------------------------------------------------------------- year in Spend (More)
 
-/** The last 12 months in one page, shareable as an image (through Android's share sheet: no internet). */
-@Composable
-internal fun YearScreen(snap: Snapshot, onBack: () -> Unit, onShare: () -> Unit) {
-    val t = LocalTones.current
-    val y = remember(snap) { yearOf(snap) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Row(Modifier.padding(top = 16.dp)) { RoundIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack) } }
-        item { ScreenTitle("Your year", "${y.from.format(dayMonth)} ${y.from.year} – ${y.to.format(dayMonth)} ${y.to.year}") }
-        item {
-            StatGrid(
-                listOfNotNull(
-                    Stat("Spent", rupees(y.spent), sub = "${rupees(y.perMonth)} a month", highlight = true),
-                    Stat("Saved", y.savedRate?.let { "${(it * 100).toInt()}%" } ?: "–", sub = y.salary.takeIf { it > 0 }?.let { "of ${rupees(it)} salary" }),
-                    Stat("Biggest month", y.biggestMonth?.let { rupees(it.second) } ?: "–", sub = y.biggestMonth?.first),
-                    Stat("Salary growth", y.salaryGrowth?.let { (if (it >= 0) "+" else "") + rupees(it) } ?: "–", sub = "first to latest credit"),
-                ),
-            )
-        }
-        item {
-            Panel {
-                PanelHeader("Top categories")
-                y.categories.forEach { (cat, amt) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Swatch(paintFor(cat)); Spacer(Modifier.width(8.dp))
-                        Text(cat, style = MaterialTheme.typography.bodyMedium, color = t.ink, modifier = Modifier.weight(1f))
-                        Text(rupees(amt), style = AmountStyle, color = t.ink)
-                    }
-                }
-            }
-        }
-        item {
-            Panel {
-                PanelHeader("Top places")
-                y.places.forEachIndexed { k, (name, amt) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Text("${k + 1}", style = DataLabel, color = t.ink3, modifier = Modifier.width(22.dp))
-                        Text(name, style = MaterialTheme.typography.bodyMedium, color = t.ink, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(rupees(amt), style = AmountStyle, color = t.ink)
-                    }
-                }
-            }
-        }
-        item { PrimaryButton("Share as image", onShare) }
-    }
-}
+/** The year for sharing: own spend only, the same numbers as "Me" on Your year (family stays off the picture). */
+internal class YearSummary(val from: LocalDate, val to: LocalDate, val spent: Long, val perMonth: Long, val categories: List<Pair<String, Long>>)
 
-internal class YearSummary(
-    val from: LocalDate,
-    val to: LocalDate,
-    val spent: Long,
-    val perMonth: Long,
-    val salary: Long,
-    val savedRate: Double?,
-    val biggestMonth: Pair<String, Long>?,
-    val salaryGrowth: Long?,
-    val categories: List<Pair<String, Long>>,
-    val places: List<Pair<String, Long>>,
-)
-
-internal fun yearOf(snap: Snapshot): YearSummary {
-    val first = snap.txns.minOfOrNull { it.day }
-    val months = Ledger.cycles(snap.today, snap.txns, 12).filter { first == null || it.endInclusive >= first }
-    val from = months.lastOrNull()?.start ?: snap.cycleStart
-    val inYear = snap.txns.filter { it.day in from..snap.today }
-    val spent = inYear.sumOf(Ledger::monthAmount)
-    val salaries = inYear.filter { it.isSalary }.sortedBy { it.day }
-    val salary = salaries.sumOf { it.amountPaise }
-    val perMonth = months.map { r -> cycleMonth(r.start) + " " + r.endInclusive.year to inYear.filter { it.day in r }.sumOf(Ledger::monthAmount) }
-    return YearSummary(
-        from, snap.today, spent, spent / months.size.coerceAtLeast(1), salary,
-        if (salary > 0) (salary - spent).toDouble() / salary else null,
-        perMonth.maxByOrNull { it.second },
-        if (salaries.size >= 2) salaries.last().amountPaise - salaries.first().amountPaise else null,
-        Ledger.byCategoryIn(snap.txns, from..snap.today).filterValues { it > 0 }.toList().sortedByDescending { it.second }.take(5),
-        inYear.filter { Ledger.monthAmount(it) > 0 && !it.parsed.counterparty.isNullOrBlank() && it.kind != com.girish.expensetracker.core.Kind.INVESTMENT_SIP && it.kind != com.girish.expensetracker.core.Kind.INVESTMENT_LUMPSUM }
-            .groupBy { normalizeName(it.parsed.counterparty!!) }.map { (_, l) -> l.first().parsed.counterparty!! to l.sumOf(Ledger::monthAmount) }
-            .sortedByDescending { it.second }.take(5),
-    )
+internal fun yearOf(snap: Snapshot, year: Int): YearSummary {
+    val from = LocalDate.of(year, 1, 1)
+    val to = minOf(LocalDate.of(year, 12, 31), snap.today)
+    val inYear = snap.txns.filter { it.day in from..to }
+    val spent = inYear.sumOf(SpendView::mine)
+    val first = maxOf(from, snap.txns.minOfOrNull { it.day } ?: from)
+    val parts = inYear.groupBy { it.category }.mapValues { (_, l) -> l.sumOf(SpendView::mine) }
+    return YearSummary(from, to, spent, spent / (to.monthValue - first.monthValue + 1).coerceAtLeast(1), SpendView.top(parts, spent))
 }
 
 /** Draws the year card as a picture and opens Android's share sheet. Real amounts, even while they're hidden on screen. */
-internal fun shareYear(context: Context, snap: Snapshot, tones: Tones) {
-    val y = yearOf(snap)
+internal fun shareYear(context: Context, snap: Snapshot, tones: Tones, year: Int) {
+    val y = yearOf(snap, year)
     val w = 1080
     val h = 1350
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -324,12 +251,11 @@ internal fun shareYear(context: Context, snap: Snapshot, tones: Tones) {
     val ink2 = tones.ink2.toArgb()
     val accent = tones.accent.toArgb()
     var yy = 140f
-    c.drawText("My year in Spend", 80f, yy, paint(64f, ink, bold = true)); yy += 60f
+    c.drawText("My $year in Spend", 80f, yy, paint(64f, ink, bold = true)); yy += 60f
     c.drawText("${y.from.format(dayMonth)} ${y.from.year} – ${y.to.format(dayMonth)} ${y.to.year}", 80f, yy, paint(36f, ink2)); yy += 120f
     c.drawText(plainRupees(y.spent), 80f, yy, paint(110f, accent, bold = true)); yy += 56f
-    c.drawText("spent · ${plainRupees(y.perMonth)} a month", 80f, yy, paint(36f, ink2)); yy += 90f
-    y.savedRate?.let { c.drawText("Saved ${(it * 100).toInt()}% of salary", 80f, yy, paint(46f, ink, bold = true)); yy += 80f }
-    c.drawText("Top categories", 80f, yy, paint(40f, ink2)); yy += 64f
+    c.drawText("my own spend · ${plainRupees(y.perMonth)} a month", 80f, yy, paint(36f, ink2)); yy += 90f
+    c.drawText("Where it went", 80f, yy, paint(40f, ink2)); yy += 64f
     y.categories.forEach { (cat, amt) ->
         c.drawText(cat, 80f, yy, paint(44f, ink))
         val txt = plainRupees(amt); val p = paint(44f, ink, bold = true)

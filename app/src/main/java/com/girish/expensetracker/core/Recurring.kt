@@ -40,6 +40,6 @@ object RentFinder {
     /** Is this payment the rent of a payee the owner confirmed (similar size, same person)? */
     fun isRent(t: Txn, payeeLabel: String, typicalPaise: Long): Boolean =
         t.kind == Kind.SPEND && !t.parsed.counterparty.isNullOrBlank() &&
-            People.same(t.parsed.counterparty!!, payeeLabel) &&
+            People.same(t.parsed.counterparty, payeeLabel) &&
             abs(t.amountPaise - typicalPaise) <= typicalPaise * 0.3
 }

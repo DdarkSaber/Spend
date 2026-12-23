@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.Direction
+import com.girish.expensetracker.core.SpendView
 import com.girish.expensetracker.core.Kind
 import com.girish.expensetracker.core.Ledger
 import com.girish.expensetracker.core.PayeeType
@@ -67,11 +69,14 @@ internal fun TxnRow(row: Row, isNew: Boolean, onClick: (Row) -> Unit, showDate: 
         !counted -> " · not counted"
         else -> ""
     }
+    val selection = LocalSelection.current?.takeIf { row.key != null }
+    val ticked = selection != null && row in selection
+    val tag = LocalTagOf.current(row)
     ListRow(
         title = name,
         subtitle = "${x.category} · ${sourceLabel(x.parsed.source)} · ${if (showDate) x.day.format(dayMonth) else x.receivedAt.toLocalTime().withSecond(0).withNano(0).toString()}$note",
         leading = {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(t.section), contentAlignment = Alignment.Center) {
+            if (ticked) Ticked() else Box(Modifier.size(36.dp).clip(CircleShape).background(t.section), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(if (counted) paintFor(x.category) else t.edge))
             }
         },
@@ -87,9 +92,11 @@ internal fun TxnRow(row: Row, isNew: Boolean, onClick: (Row) -> Unit, showDate: 
                     },
                 )
                 if (isNew) { Gap(4.dp); Tag("new") }
+                else if (tag != null) { Gap(4.dp); Tag(if (tag.length > 14) tag.take(13) + "…" else tag) }
             }
         },
-        onClick = { onClick(row) },
+        onClick = { if (selection?.active == true) selection.toggle(row) else onClick(row) },
+        onLongClick = selection?.let { s -> { s.toggle(row) } },
     )
 }
 
@@ -110,13 +117,16 @@ internal fun chipBorder(selected: Boolean) = LocalTones.current.let { t ->
 internal fun RowSheet(
     row: Row,
     onDismiss: () -> Unit,
-    onRetag: (PayeeType, String, Boolean) -> Unit,
+    /** Payee type, category, this payment only, and the family tag when one was picked. */
+    onRetag: (PayeeType, String, Boolean, String?) -> Unit,
+    familyNames: List<String> = emptyList(),
     onDeleteCash: (Long) -> Unit,
     onSplit: () -> Unit,
     onShop: (() -> Unit)? = null,
     onAssignCredit: (() -> Unit)? = null,
     onNotSpend: (() -> Unit)? = null,
     tag: String? = null,
+    /** Tags to offer, best first. */
     knownTags: List<String> = emptyList(),
     onTag: (String) -> Unit = {},
     onReport: ((String) -> Unit)? = null,
@@ -141,6 +151,8 @@ internal fun RowSheet(
     var category by remember { mutableStateOf(x.category) }
     // 0 = this payment only, 1 = every payment to this name (only when there is a name to remember).
     var onlyThis by remember { mutableStateOf(0) }
+    var familyTag by remember { mutableStateOf<String?>(null) }
+    var reporting by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -183,18 +195,11 @@ internal fun RowSheet(
                     )
                 }
             }
-            onNotSpend?.let { hide ->
-                item {
-                    SecondaryButton("Not a spend (offer or spam)", hide, Modifier.fillMaxWidth())
-                    Text("Removes it from every total. Undo in More → Hidden payments.", style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
             if (canSplit) item {
                 SecondaryButton(if (x.splitWith.isEmpty()) "Split this payment" else "Edit split", onSplit, Modifier.fillMaxWidth())
                 if (x.splitWith.isEmpty()) onPaidForFriend?.let { open ->
                     Gap(8.dp)
-                    SecondaryButton("Paid for a friend (they pay it all back)", open, Modifier.fillMaxWidth())
-                    Text("Not your spend: it's owed to you until their payment comes in.", style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(top = 4.dp))
+                    SecondaryButton("Paid for a friend", open, Modifier.fillMaxWidth())
                 }
             }
             if (canRetag) {
@@ -226,32 +231,37 @@ internal fun RowSheet(
                     Gap(8.dp)
                     Text("Spend", style = MaterialTheme.typography.labelLarge, color = t.ink2)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CATEGORIES.forEach { c ->
+                        // A payment filed under an older category still shows it.
+                        (CATEGORIES + x.category.takeIf { it !in special && Ledger.isFamilyCategory(it) }).filterNotNull().distinct().forEach { c ->
                             FilterChip(category == c, { category = c }, { Text(categoryLabel(c)) }, colors = chipColors(), border = chipBorder(category == c))
                         }
                     }
+                }
+                if (category == SpendView.FOR_FAMILY) item {
+                    FamilyPicker(familyNames, if (SpendView.isFamily(x)) SpendView.place(x, tag) else null) { familyTag = it }
                 }
                 if (hasId && named) item {
                     Gap(4.dp)
                     Text("Apply to", style = MaterialTheme.typography.titleSmall, color = t.ink)
                     Gap(8.dp)
-                    Segmented(listOf("This payment only", "Every payment to this name"), onlyThis, { onlyThis = it })
+                    Segmented(listOf("This payment", "All to this name"), onlyThis, { onlyThis = it })
                 }
                 val justThis = hasId && (onlyThis == 0 || !named)
-                item { Gap(4.dp); PrimaryButton(if (justThis) "Save for this payment" else "Save for every payment to this name", { onRetag(type, category, justThis) }) }
+                item { Gap(4.dp); PrimaryButton(if (justThis) "Save for this payment" else "Save for every payment to this name", { onRetag(type, category, justThis, familyTag.takeIf { category == SpendView.FOR_FAMILY }) }) }
             }
             if (hasId || row.manualId != null) item { Gap(4.dp); TagEditor(tag, knownTags, onTag) }
             row.rawBody?.let { body ->
                 item { Gap(4.dp); Text("Original SMS", style = MaterialTheme.typography.titleSmall, color = t.ink) }
                 item { Text(body, style = MaterialTheme.typography.bodySmall, color = t.ink2) }
             }
+            onNotSpend?.let { hide ->
+                item { TextButton(onClick = hide, modifier = Modifier.fillMaxWidth()) { Text("Not a spend (offer or spam)", color = t.warn) } }
+            }
             onReport?.let { report ->
-                item {
-                    Gap(4.dp)
-                    Text("Something wrong with this one?", style = MaterialTheme.typography.titleSmall, color = t.ink)
-                    Text("Tap what's wrong. It is saved for the next debug bundle; nothing changes in your totals.", style = MaterialTheme.typography.bodySmall, color = t.ink2)
-                }
-                item {
+                if (!reporting) item { TextButton(onClick = { reporting = true }, modifier = Modifier.fillMaxWidth()) { Text("Report a mistake", color = t.ink2) } }
+                else item {
+                    Text("What's wrong? Your totals don't change.", style = MaterialTheme.typography.bodyLarge, color = t.ink2)
+                    Gap(6.dp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         com.girish.expensetracker.data.Issues.REASONS.forEach { r ->
                             FilterChip(false, { report(r) }, { Text(r) }, colors = chipColors(), border = chipBorder(false))
@@ -283,13 +293,16 @@ internal fun AddCashSheet(
     onDismiss: () -> Unit,
     /** A foreign-currency card charge: entered in rupees on the day it was charged, no Today/Yesterday choice. */
     foreign: com.girish.expensetracker.core.Unusual? = null,
-    onSave: (LocalDate, Long, String, String) -> Unit,
+    tagsFor: (LocalDate) -> List<String> = { emptyList() },
+    familyNames: List<String> = emptyList(),
+    onSave: (LocalDate, Long, String, String, String) -> Unit,
 ) {
     val t = LocalTones.current
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf(foreign?.title?.removePrefix("Foreign charge: ")?.let { "Foreign charge $it" } ?: "") }
     var category by remember { mutableStateOf(if (foreign != null) "Shopping" else "Food") }
-    var yesterday by remember { mutableStateOf(false) }
+    var day by remember { mutableStateOf(foreign?.day ?: LocalDate.now()) }
+    var tag by remember { mutableStateOf("") }
     val paise = amount.toBigDecimalOrNull()?.movePointRight(2)?.toLong()
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = t.accent, unfocusedBorderColor = t.edge, focusedLabelColor = t.accent, unfocusedLabelColor = t.ink2,
@@ -316,16 +329,17 @@ internal fun AddCashSheet(
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("What for (optional)") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), colors = fieldColors, shape = RoundedCornerShape(10.dp))
             }
-            if (foreign == null) item { Segmented(listOf("Today", "Yesterday"), if (yesterday) 1 else 0, { yesterday = it == 1 }) }
+            if (foreign == null) item { DayField(day) { day = it } }
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CATEGORIES.forEach { c -> FilterChip(category == c, { category = c }, { Text(c) }, colors = chipColors(), border = chipBorder(category == c)) }
                 }
             }
+            if (foreign == null) item { if (category == SpendView.FOR_FAMILY) FamilyPicker(familyNames, null) { tag = it.orEmpty() } else TagPicker(tagsFor(day), tag) { tag = it } }
             item {
                 PrimaryButton(
                     if (foreign != null) "Add in ₹" else "Add cash spend",
-                    { onSave(foreign?.day ?: LocalDate.now().minusDays(if (yesterday) 1 else 0), paise!!, note.ifBlank { "Cash" }, category) },
+                    { onSave(day, paise!!, note.ifBlank { "Cash" }, category, tag) },
                     enabled = paise != null && paise > 0,
                 )
             }

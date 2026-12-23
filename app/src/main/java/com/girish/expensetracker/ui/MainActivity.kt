@@ -43,6 +43,9 @@ class MainActivity : ComponentActivity() {
     /** A payment to open, from the quick-tag notification's "More". */
     private val openSms = mutableStateOf<Long?>(null)
 
+    /** Open the weekly recap, from Sunday's notification. */
+    private val openWeek = mutableStateOf(false)
+
     /** A statement PDF shared to Spend or opened with it. */
     private val sharedStatement = mutableStateOf<Uri?>(null)
 
@@ -61,6 +64,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun takeSms(intent: Intent?) {
+        if (intent?.getBooleanExtra(com.girish.expensetracker.notify.Digest.EXTRA_WEEK, false) == true) {
+            openWeek.value = true
+            intent.removeExtra(com.girish.expensetracker.notify.Digest.EXTRA_WEEK)
+        }
         intent?.getLongExtra(com.girish.expensetracker.notify.QuickTag.EXTRA_SMS, -1L)?.takeIf { it >= 0 }?.let {
             openSms.value = it
             com.girish.expensetracker.notify.QuickTag.dismiss(this, it)
@@ -108,10 +115,14 @@ class MainActivity : ComponentActivity() {
                     },
                     openSms = openSms.value,
                     onSmsOpened = { openSms.value = null },
+                    openWeek = openWeek.value,
+                    onWeekOpened = { openWeek.value = false },
                     sharedStatement = sharedStatement.value,
                     onStatementOpened = { sharedStatement.value = null },
                     lockOn = lock.enabled.value,
                     onLock = lock::setEnabled,
+                    screenshotsOn = lock.screenshots.value,
+                    onScreenshots = lock::allowScreenshots,
                 )
             }
         }

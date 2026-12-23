@@ -8,6 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.girish.expensetracker.core.CardHealth
 import com.girish.expensetracker.core.StatementCsv
+import com.girish.expensetracker.data.AutoBackup
+import com.girish.expensetracker.data.Backup
+import com.girish.expensetracker.data.BackupKey
 import com.girish.expensetracker.data.Repo
 import com.girish.expensetracker.data.Row
 import com.girish.expensetracker.data.UnparsedSms
@@ -27,7 +30,10 @@ internal sealed interface Sheet {
     /** [preselect]: cards to start with ticked, from the "group your cards?" suggestion. */
     data class CardSettings(val card: CardHealth, val preselect: List<com.girish.expensetracker.core.Source>? = null) : Sheet
     data object Budgets : Sheet
-    data class Password(val purpose: Purpose) : Sheet { enum class Purpose { SAVE, RESTORE, AUTO } }
+    /** A password for a copy the owner saves by hand. */
+    /** A picked backup [file]. [keyHere]: this phone has the key that opens it. */
+    class Restore(val uri: android.net.Uri, val file: ByteArray, val lock: com.girish.expensetracker.data.Backup.Lock, val keyHere: Boolean, val problem: String? = null) : Sheet
+    data object RecoveryCode : Sheet
     data class ImportCsv(val result: StatementCsv.Result) : Sheet
     data object Owner : Sheet
     data object Cash : Sheet
@@ -43,11 +49,17 @@ internal sealed interface Sheet {
     data object PayeeReview : Sheet
     data object Hidden : Sheet
     data object Transfers : Sheet
+    data object DebugBundle : Sheet
     data class Foreign(val charge: com.girish.expensetracker.core.Unusual) : Sheet
     data class TheyPaid(val personKey: String? = null) : Sheet
     data class AssignCredit(val row: Row) : Sheet
     /** "Who was it to?" for a payment out with no name (or one the owner named before). */
     data class NameDebit(val row: Row) : Sheet
+    data class BulkTag(val rows: List<Row>) : Sheet
+    data class BulkFile(val rows: List<Row>) : Sheet
+    data class TripAdd(val trip: TripView) : Sheet
+    /** "Settled in GPay or Splitwise", started from [personKey]'s page or from People. */
+    data class SettleUp(val personKey: String? = null) : Sheet
 }
 
 /** Full-screen pages that sit above the tabs (back returns to the tab). */
@@ -55,7 +67,11 @@ internal sealed interface Page {
     data object Search : Page
     data object Trips : Page
     data object Habits : Page
-    data object Year : Page
+    /** What is left to spend this month, and what is coming up. */
+    data object Left : Page
+    data object Week : Page
+    /** "Your year", or one part of it opened straight from Month. */
+    data class Year(val at: Look? = null) : Page
     data object Sources : Page
     data class Person(val key: String) : Page
     data class SalaryPeriod(val start: java.time.LocalDate) : Page
@@ -74,6 +90,9 @@ internal class AppController(val context: Context, val repo: Repo, private val s
         private set
 
     fun reload() { reloads++ }
+
+    /** Payments ticked in the lists, for tagging or filing together. */
+    val selection = Selection()
 
     /** A payment (alert id, or minus a statement row id) to open again once the next snapshot is in. */
     var reopenId by mutableStateOf<Long?>(null)
@@ -110,6 +129,37 @@ internal class AppController(val context: Context, val repo: Repo, private val s
             if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) {
                 runCatching { withContext(Dispatchers.IO) { repo.undo() } }
                 reload()
+            }
+        }
+    }
+
+    /**
+     * Restores a picked backup. A wrong password or code changes nothing and asks again. A backup made by the app's own
+     * key carries on in the same file, unless automatic backup already runs elsewhere.
+     */
+    fun restore(s: Sheet.Restore, typed: String) {
+        var next: Sheet? = null
+        act(then = { sheet = next }) {
+            fun again(why: String): String? { next = Sheet.Restore(s.uri, s.file, s.lock, s.keyHere, why); return null }
+            try {
+                if (s.lock == Backup.Lock.PASSWORD) {
+                    Backup.read(store, typed.toCharArray(), s.file.inputStream())
+                    return@act "Backup restored"
+                }
+                val id = Backup.keyId(s.file)
+                val here = BackupKey.find(context, id)
+                val secret = here ?: BackupKey.fromCode(typed) ?: return@act again("That code isn't complete or has a wrong letter. Check it and try again.")
+                if (!BackupKey.id(secret).contentEquals(id)) return@act again("That code is for a different backup.")
+                Backup.readWithKey(store, secret, s.file)
+                BackupKey.adopt(context, secret)
+                if (here == null) AutoBackup.codeSaved(context) // They just typed it.
+                when {
+                    AutoBackup.state(context).on -> "Backup restored"
+                    AutoBackup.continueIn(context, s.uri) -> "Backup restored. The file is kept up to date every night."
+                    else -> "Backup restored"
+                }
+            } catch (e: Backup.WrongPassword) {
+                if (s.lock == Backup.Lock.PASSWORD) again("Wrong password. Try again.") else again("This file is damaged. Nothing was changed.")
             }
         }
     }

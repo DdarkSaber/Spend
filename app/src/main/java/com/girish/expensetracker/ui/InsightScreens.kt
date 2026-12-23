@@ -63,6 +63,7 @@ import com.girish.expensetracker.core.LearnedLayout
 import com.girish.expensetracker.core.Ledger
 import com.girish.expensetracker.core.SavingsMonth
 import com.girish.expensetracker.core.SmsReader
+import com.girish.expensetracker.core.Tags
 import com.girish.expensetracker.core.Teach
 import com.girish.expensetracker.core.Trip
 import com.girish.expensetracker.core.Unusual
@@ -106,6 +107,7 @@ internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit 
         items.take(5).forEachIndexed { k, u ->
             if (k > 0) Hairline()
             ListRow(
+                lines = 2,
                 title = u.title,
                 subtitle = when {
                     u.key.startsWith("fx|") -> "${u.text} Tap to enter it in ₹."
@@ -126,7 +128,7 @@ internal fun WorthALookPanel(items: List<Unusual>, onForeign: (Unusual) -> Unit 
                         // Seen it and it's fine: gone for good (kept in settings, so a restored backup doesn't bring it back).
                         Text(
                             "Dismiss", style = MaterialTheme.typography.labelLarge, color = t.accent,
-                            modifier = Modifier.clickable { onDismiss(u) }.padding(top = 6.dp, bottom = 2.dp),
+                            modifier = Modifier.clickable { onDismiss(u) }.padding(start = 10.dp, top = 12.dp, bottom = 14.dp),
                         )
                     }
                 },
@@ -215,39 +217,95 @@ internal fun EmiPanel(emis: List<Emi>) {
 
 // ---------------------------------------------------------------- trips
 
+private val NOT_TRIP = setOf("Rent", "Bills", "Bills & EMI", "Subscriptions")
+
+private fun countsForTrip(r: Row): Boolean =
+    Ledger.monthAmount(r.txn) != 0L && r.txn.kind != Kind.INVESTMENT_SIP && r.txn.kind != Kind.INVESTMENT_LUMPSUM
+
 /** Day-to-day spending inside the trip's dates, plus anything tagged with the trip's name (a flight booked weeks before). */
 internal fun tripRows(snap: Snapshot, trip: Trip): List<Row> = snap.rows.filter { r ->
     val x = r.txn
-    val counts = Ledger.monthAmount(x) != 0L && x.kind != Kind.INVESTMENT_SIP && x.kind != Kind.INVESTMENT_LUMPSUM
-    val inDates = x.day in trip.start..trip.end && x.category !in setOf("Rent", "Bills", "Bills & EMI", "Subscriptions")
-    counts && (inDates || snap.tagOf(r).equals(trip.name, ignoreCase = true))
+    val inDates = x.day in trip.start..trip.end && x.category !in NOT_TRIP
+    countsForTrip(r) && (inDates || snap.tagOf(r)?.let { Tags.same(it, trip.name) } == true)
 }
 
+/** A trip as shown: one entered with dates ([trip]), or one worked out from a tag (null), which counts tagged payments only. */
+internal class TripView(val name: String, val start: LocalDate, val end: LocalDate, val trip: Trip?, val rows: List<Row>)
+
+internal fun tripViews(snap: Snapshot): List<TripView> {
+    val dated = snap.trips.map { TripView(it.name, it.start, it.end, it, tripRows(snap, it)) }
+    val fromTags = snap.tagTrips.map { g ->
+        TripView(g.name, g.start, g.end, null, snap.rows.filter { r -> countsForTrip(r) && snap.tagOf(r)?.let { Tags.same(it, g.name) } == true })
+    }
+    return (dated + fromTags).sortedByDescending { it.start }
+}
+
+/** Untagged payments out that may belong to a trip: [during] its days (when only its tag counts), and [around] them. */
+internal class TripNear(val during: List<Row>, val around: List<Row>)
+
+private const val BEFORE_TRIP_DAYS = 21L
+private const val AFTER_TRIP_DAYS = 7L
+
+internal fun tripNear(snap: Snapshot, v: TripView): TripNear {
+    val days = v.start.minusDays(BEFORE_TRIP_DAYS)..v.end.plusDays(AFTER_TRIP_DAYS)
+    val free = snap.rows.filter { r ->
+        r.key != null && r.txn.day in days && r.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT &&
+            countsForTrip(r) && r.txn.category !in NOT_TRIP && snap.tagOf(r) == null
+    }.sortedByDescending { it.txn.receivedAt }
+    val (inside, outside) = free.partition { it.txn.day in v.start..v.end }
+    // Inside a trip entered with dates, payments already count without a tag.
+    return TripNear(if (v.trip == null) inside else emptyList(), outside)
+}
+
+private val cashOut = Regex("\\b(withdrawn|withdrawal|atm|atw|nwd|cash wdl)\\b", RegexOption.IGNORE_CASE)
+
+/** Cash taken out during the trip that is not in its total: what it was spent on is unknown until it's added by hand. */
+internal fun tripCash(snap: Snapshot, v: TripView): Long = snap.rows.filter { r ->
+    r.txn.day in v.start..v.end && r.manualId == null && r.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT &&
+        Ledger.monthAmount(r.txn) == 0L && cashOut.containsMatchIn(r.rawBody ?: r.txn.parsed.narration.orEmpty())
+}.sumOf { it.txn.amountPaise }
+
 @Composable
-internal fun TripsScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () -> Unit, onNew: () -> Unit, onDelete: (Trip) -> Unit, onRow: (Row) -> Unit) {
+internal fun TripsScreen(
+    snap: Snapshot, isNew: (Row) -> Boolean, onBack: () -> Unit, onNew: () -> Unit, onDelete: (Trip) -> Unit, onRow: (Row) -> Unit,
+    onAdd: (TripView) -> Unit = {},
+) {
     val t = LocalTones.current
-    var open by remember { mutableStateOf<Long?>(null) }
+    var open by remember { mutableStateOf<String?>(null) }
+    val views = remember(snap) { tripViews(snap) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Row(Modifier.padding(top = 16.dp)) { RoundIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack) } }
         item { ScreenTitle("Trips", "Spend for a trip or event, apart from normal months") }
-        item { PrimaryButton("New trip", onNew) }
-        if (snap.trips.isEmpty()) item {
-            Panel { Text("Add a trip with its dates. Payments in those days are grouped (rent and bills are left out), plus anything you tag with the trip's name, like a flight booked earlier.", style = MaterialTheme.typography.bodyMedium, color = t.ink2) }
+        if (views.isEmpty()) item {
+            Panel {
+                Text(
+                    "Tag two payments with the trip's name, or enter a trip with its dates.",
+                    style = MaterialTheme.typography.bodyMedium, color = t.ink2,
+                )
+            }
         }
-        snap.trips.forEach { trip ->
-            item(key = trip.id) {
-                val rows = remember(snap, trip) { tripRows(snap, trip).sortedByDescending { it.txn.receivedAt } }
+        views.forEach { v ->
+            val id = v.trip?.let { "t${it.id}" } ?: "g${v.name.lowercase()}"
+            item(key = id) {
+                val rows = remember(v) { v.rows.sortedByDescending { it.txn.receivedAt } }
+                val near = remember(v) { tripNear(snap, v) }
+                val cash = remember(v) { tripCash(snap, v) }
                 val total = rows.sumOf { Ledger.monthAmount(it.txn) }
-                val days = (java.time.temporal.ChronoUnit.DAYS.between(trip.start, trip.end) + 1).coerceAtLeast(1)
+                val days = (java.time.temporal.ChronoUnit.DAYS.between(v.start, v.end) + 1).coerceAtLeast(1)
                 Panel {
-                    Row(Modifier.fillMaxWidth().clickable { open = if (open == trip.id) null else trip.id }, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().clickable { open = if (open == id) null else id }, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(trip.name, style = MaterialTheme.typography.titleMedium, color = t.ink)
-                            Text("${trip.start.format(dm)} – ${trip.end.format(dm)} · ${count(rows.size, "payment")} · ${rupees(total / days)}/day", style = MaterialTheme.typography.bodySmall, color = t.ink2)
+                            Text(v.name, style = MaterialTheme.typography.titleMedium, color = t.ink)
+                            Text("${v.start.format(dm)} – ${v.end.format(dm)} · ${count(rows.size, "payment")} · ${rupees(total / days)}/day", style = MaterialTheme.typography.bodySmall, color = t.ink2)
+                            if (v.trip == null) Text("Days worked out from your tag", style = MaterialTheme.typography.bodySmall, color = t.ink2)
                         }
                         Text(rupees(total), style = AmountStyle, color = t.ink)
                     }
-                    if (open == trip.id) {
+                    if (near.during.isNotEmpty()) {
+                        Gap(12.dp)
+                        SecondaryButton("Review ${count(near.during.size, "untagged payment")}", { onAdd(v) }, Modifier.fillMaxWidth())
+                    }
+                    if (open == id) {
                         Gap(10.dp)
                         rows.groupBy { it.txn.category }.mapValues { (_, r) -> r.sumOf { Ledger.monthAmount(it.txn) } }.toList().sortedByDescending { it.second }.forEach { (cat, amt) ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -256,18 +314,30 @@ internal fun TripsScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () -> 
                                 Text(rupees(amt), style = AmountStyle, color = t.ink)
                             }
                         }
+                        if (cash > 0) Text(
+                            "${rupees(cash)} taken out as cash isn't in this total. Add what you spent it on as a cash spend with this tag.",
+                            style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(vertical = 6.dp),
+                        )
                         Gap(6.dp)
                         Hairline()
-                        rows.forEach { TxnRow(it, isNew(it), onRow) }
-                        TextButton(onClick = { onDelete(trip) }) {
-                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = t.warn, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Delete trip", color = t.warn)
+                        // The trip's own tag on every row would say nothing.
+                        androidx.compose.runtime.CompositionLocalProvider(LocalTagOf provides { null }) { rows.forEach { TxnRow(it, isNew(it), onRow, showDate = true) } }
+                        if (near.during.isEmpty() && near.around.isNotEmpty()) {
+                            Gap(8.dp)
+                            SecondaryButton("Add payments from before or after", { onAdd(v) }, Modifier.fillMaxWidth())
+                        }
+                        v.trip?.let { trip ->
+                            TextButton(onClick = { onDelete(trip) }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = null, tint = t.warn, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Delete trip", color = t.warn)
+                            }
                         }
                     }
                 }
             }
         }
+        item { SecondaryButton("New trip with dates", onNew, Modifier.fillMaxWidth()) }
     }
 }
 
@@ -306,20 +376,25 @@ private fun day(utcMillis: Long): LocalDate = Instant.ofEpochMilli(utcMillis).at
 
 // ---------------------------------------------------------------- tags
 
-/** The tag field inside a payment's sheet, with the owner's existing tags one tap away. */
+/** The tag field inside a payment's sheet. The chips ([ranked], best first) save with one tap; typing finds older tags. */
 @Composable
-internal fun TagEditor(current: String?, known: List<String>, onSave: (String) -> Unit) {
+internal fun TagEditor(current: String?, ranked: List<String>, onSave: (String) -> Unit) {
     val t = LocalTones.current
     var tag by remember(current) { mutableStateOf(current.orEmpty()) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Tag", style = MaterialTheme.typography.titleSmall, color = t.ink)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(tag, { tag = it }, label = { Text("e.g. Goa trip, office, gift") }, singleLine = true, colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f))
+            OutlinedTextField(tag, { tag = it }, label = { Text("Trip, office, gift…") }, singleLine = true, colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = { onSave(tag) }, enabled = tag != current.orEmpty()) { Text(if (tag.isBlank() && current != null) "Remove" else "Save", color = t.accent) }
+            // Untouched or cleared, a tagged payment offers "Remove"; anything typed offers "Save".
+            val removing = current != null && (tag.isBlank() || tag == current)
+            TextButton(onClick = { onSave(if (removing) "" else tag) }, enabled = removing || tag.isNotBlank()) { Text(if (removing) "Remove" else "Save", color = t.accent) }
         }
-        if (known.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            known.take(8).forEach { k -> FilterChip(tag == k, { tag = k }, { Text(k) }, colors = chipColors(), border = chipBorder(tag == k)) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Tags.chips(ranked, tag, current).forEach { k ->
+                val on = current != null && Tags.same(k, current)
+                FilterChip(on, { if (!on) onSave(k) }, { Text(k) }, colors = chipColors(), border = chipBorder(on))
+            }
         }
     }
 }

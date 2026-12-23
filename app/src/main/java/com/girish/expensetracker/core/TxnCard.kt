@@ -4,7 +4,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
- * Truecaller Business Chat "transaction cards": no sentence, only the merchant, the amount and "Credit Card xx4450",
+ * Truecaller Business Chat "transaction cards": no sentence, only the merchant, the amount and "Credit Card xx6543",
  * with the bank in the header ("Business chat from SBI Card"). The card is rebuilt as the bank's own SMS sentence so
  * the normal layouts read it. Only card spends: anything that reads like money in (refund, payment, credited) is left
  * alone, because the card shows no direction to be sure of.

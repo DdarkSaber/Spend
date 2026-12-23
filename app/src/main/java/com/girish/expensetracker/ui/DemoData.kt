@@ -49,7 +49,7 @@ object DemoData {
         val list = mutableListOf<Sms>()
         var ref = 600000000000L
         fun nextRef() = (++ref).toString()
-        fun amt(v: Double) = "%.2f".format(v)
+        fun amt(v: Double) = "%.2f".format(java.util.Locale.ENGLISH, v)
 
         fun hdfcUpi(at: LocalDateTime, rs: Double, to: String) = list.add(Sms("VM-HDFCBK-S",
             "Sent Rs.${amt(rs)} From HDFC Bank A/C *1234 To $to On ${at.format(f("dd/MM/yy"))} Ref ${nextRef()} Not You? Call 18002586161", at))

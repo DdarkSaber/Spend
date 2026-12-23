@@ -501,7 +501,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
     }
 
     /** Returns the new entry's id. */
-    fun addManual(day: LocalDate, amountPaise: Long, note: String, category: String, owedTo: String? = null, owedLabel: String? = null): Long {
+    fun addManual(day: LocalDate, amountPaise: Long, note: String, category: String, owedTo: String? = null, owedLabel: String? = null, createdAt: Long = System.currentTimeMillis()): Long {
         val v = ContentValues().apply {
             owedTo?.let { put("owed_to", it) }
             owedLabel?.let { put("owed_label", it) }
@@ -509,7 +509,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "spend.db", null, STOR
             put("amount", amountPaise)
             put("note", note)
             put("category", category)
-            put("created_at", System.currentTimeMillis())
+            put("created_at", createdAt)
         }
         return writableDatabase.insert("manual", null, v)
     }

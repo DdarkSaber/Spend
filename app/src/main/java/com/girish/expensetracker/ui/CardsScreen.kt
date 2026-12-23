@@ -81,7 +81,7 @@ internal fun CardsScreen(
             }
             if (!gmailReading) Panel {
                 PanelHeader("SBI Card may be under-counted")
-                Text("About a third of SBI Card spends come only as email. Until Gmail alerts are read (Alert apps → Gmail on, and Sensitive alerts allowed), this card's spend and balance can be low.",
+                Text("Some SBI Card spends come only by email, so this card can read low. Turn on Gmail in Alert apps.",
                     style = MaterialTheme.typography.bodySmall, color = LocalTones.current.ink2)
             }
         }

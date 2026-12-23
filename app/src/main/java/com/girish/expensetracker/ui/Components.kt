@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.girish.expensetracker.core.Source
 import com.girish.expensetracker.core.SourceType
 
@@ -91,16 +93,33 @@ fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Stri
     }
 }
 
+/** For one-line amounts: they get smaller rather than lose a digit, which would read as another number. */
+@Composable
+internal fun fitting(style: TextStyle) = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = style.fontSize, stepSize = 0.5.sp)
+
+/** Little room for the text size in use: a small phone, or large system text on a normal one. */
+@Composable
+internal fun tightWidth(): Boolean = tightWidth(androidx.compose.ui.platform.LocalConfiguration.current)
+
+internal fun tightWidth(c: android.content.res.Configuration): Boolean = c.screenWidthDp / c.fontScale < 340
+
 /** Screen title block: big bold heading (both references lead with one), optional one-line subtitle. */
 @Composable
 fun ScreenTitle(title: String, subtitle: String? = null, trailing: (@Composable RowScope.() -> Unit)? = null) {
     val t = LocalTones.current
-    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700)), color = t.ink)
+    // The buttons go under the title when both don't fit on one line.
+    val below = trailing != null && tightWidth()
+    Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 18.dp)) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            // Beside buttons the title shrinks a little rather than break inside a word.
+            Text(title, style = MaterialTheme.typography.displaySmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700)), color = t.ink,
+                maxLines = if (trailing != null) 1 else Int.MAX_VALUE, autoSize = if (trailing != null) fitting(MaterialTheme.typography.displaySmall) else null)
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(top = 2.dp))
         }
-        if (trailing != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+        if (trailing != null && !below) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+    }
+    if (trailing != null && below) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
     }
 }
 
@@ -118,17 +137,6 @@ fun RollingAmount(paise: Long, style: TextStyle, color: Color, modifier: Modifie
     ) { text -> Text(text, style = style, color = color, maxLines = 1) }
 }
 
-/** Value-first stat: the number leads, its label sits underneath in quiet ink. */
-@Composable
-fun StatTile(value: Long, label: String, modifier: Modifier = Modifier, note: String? = null, noteColor: Color? = null) {
-    val t = LocalTones.current
-    Column(modifier.clip(PanelShape).background(t.panel).border(1.dp, t.hairline, PanelShape).padding(16.dp)) {
-        RollingAmount(value, MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), t.ink)
-        Text(label, style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(top = 2.dp))
-        if (note != null) Text(note, style = MaterialTheme.typography.labelMedium, color = noteColor ?: t.ink3, modifier = Modifier.padding(top = 8.dp))
-    }
-}
-
 /** Two- or three-way switch drawn as a tone-stepped track (the Dovetail tab control). */
 @Composable
 fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
@@ -143,7 +151,8 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                 Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape).background(bg).clickable { onSelect(i) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (i == selected) t.ground else t.ink2)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (i == selected) t.ground else t.ink2,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(horizontal = 4.dp))
             }
         }
     }
@@ -182,18 +191,24 @@ fun ListRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    /** Lines before the text is cut: more for warnings, which have to be readable without opening them. */
+    lines: Int = 1,
 ) {
     val t = LocalTones.current
     Row(
         modifier.fillMaxWidth().heightIn(min = 60.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onLongClick != null) Modifier.combinedClickable(onLongClickLabel = "Select", onLongClick = onLongClick, onClick = onClick ?: {})
+                else if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+            )
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) { leading(); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = t.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = t.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = t.ink, maxLines = lines, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = t.ink2, maxLines = if (lines > 1) lines + 2 else 1, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) { Spacer(Modifier.width(12.dp)); trailing() }
     }
@@ -220,6 +235,3 @@ fun Tag(text: String) {
 fun Swatch(color: Color, size: Dp = 10.dp) {
     Box(Modifier.size(size).clip(RoundedCornerShape(3.dp)).background(color))
 }
-
-@Suppress("unused")
-private val keepFill = Modifier.fillMaxWidth()

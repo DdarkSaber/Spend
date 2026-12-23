@@ -7,12 +7,12 @@ import java.io.File
 import java.time.LocalDate
 
 /**
- * Temporary audit log for the validation week: every allowlisted notification and every SMS, with what the app did
- * with it, one JSON object per line in getExternalFilesDir("audit")/alerts-YYYY-MM-DD.jsonl. Kept to 30 days and
- * 5 MB in all, switchable in More. Never leaves the phone unless the owner shares the debug bundle.
+ * Optional diagnostic log, off until the owner turns it on in More: every allowlisted notification and every SMS, with
+ * what the app did with it, one JSON object per line in the app's private storage (audit/alerts-YYYY-MM-DD.jsonl).
+ * Kept to 30 days and 5 MB in all, and deleted when switched off. Never leaves the phone unless the owner shares the
+ * debug bundle.
  * Only bank alerts are kept as text: anything that names no bank (personal SMS, other apps' chats, one-time codes) is
  * logged as lengths only, see [redact].
- * Remove after validation.
  */
 object Audit {
 
@@ -20,12 +20,28 @@ object Audit {
     private const val MAX_DAYS = 30L
     private const val PREFS = "audit"
 
-    fun enabled(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", true)
+    fun enabled(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", false)
 
-    fun setEnabled(context: Context, on: Boolean) =
+    @Synchronized
+    fun setEnabled(context: Context, on: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("on", on).apply()
+        if (!on) files(context).forEach { it.delete() }
+    }
 
-    fun dir(context: Context): File? = context.getExternalFilesDir("audit")
+    fun dir(context: Context): File? = File(context.filesDir, "audit").apply { mkdirs() }
+
+    /** At app start: logs of older versions move from the phone's app-files folder into private storage; old days go. */
+    @Synchronized
+    fun tidy(context: Context) {
+        runCatching {
+            val to = dir(context) ?: return
+            context.getExternalFilesDir("audit")?.listFiles()?.forEach { f -> val t = File(to, f.name); if (!t.exists()) f.copyTo(t); f.delete() }
+            rotate(context)
+            // Shared copies (debug bundle, year picture) are only needed while they are being sent.
+            val day = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+            File(context.cacheDir, "share").listFiles { f -> f.lastModified() < day }?.forEach { it.delete() }
+        }
+    }
 
     fun files(context: Context): List<File> = dir(context)?.listFiles { f -> f.name.startsWith("alerts-") && f.name.endsWith(".jsonl") }
         ?.sortedBy { it.name }.orEmpty()

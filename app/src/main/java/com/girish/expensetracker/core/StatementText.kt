@@ -250,8 +250,8 @@ object StatementText {
                 // column is sometimes printed as 0.00).
                 val amt = amounts.dropLast(1).lastOrNull { it != 0L }?.let(::abs) ?: amounts.dropLast(1).last().let(::abs)
                 val debit = when {
-                    prev != null && abs(prev!! - amt - bal) <= 1 -> true
-                    prev != null && abs(prev!! + amt - bal) <= 1 -> false
+                    prev != null && abs(prev - amt - bal) <= 1 -> true
+                    prev != null && abs(prev + amt - bal) <= 1 -> false
                     else -> { if (prev != null) misses++; !creditWords.containsMatchIn(desc) && "CR" !in marks.dropLast(1) }
                 }
                 prev = bal

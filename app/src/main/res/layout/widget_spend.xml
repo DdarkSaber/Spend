@@ -18,8 +18,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/widget_today"
-            android:textColor="#FF8D9694"
-            android:textSize="12sp" />
+            android:textColor="#FFB4BDBA"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_today"
@@ -41,8 +41,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/widget_month"
-            android:textColor="#FF8D9694"
-            android:textSize="12sp" />
+            android:textColor="#FFB4BDBA"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/widget_month"

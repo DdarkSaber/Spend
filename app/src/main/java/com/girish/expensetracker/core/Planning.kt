@@ -30,7 +30,7 @@ object Budgets {
         fun line(category: String?, limit: Long): BudgetLine {
             val mine = if (category == null) inCycle else inCycle.filter { it.category == category }
             // The total line is the owner's own spend; a category line (Family too) is what went to it.
-            val spent = if (category == null) mine.sumOf(Ledger::ownAmount) else mine.sumOf(Ledger::monthAmount)
+            val spent = if (category == null) mine.sumOf(SpendView::mine) else mine.sumOf(Ledger::monthAmount)
             val daily = mine.sumOf(Ledger::paceAmount)
             val projected = spent - daily + daily * cycleDays / elapsed
             return BudgetLine(category, limit, spent, projected)

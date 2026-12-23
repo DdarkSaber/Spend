@@ -1,5 +1,7 @@
 package com.girish.expensetracker.ui
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.TextButton
 import com.girish.expensetracker.data.Row
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.Ledger
+import com.girish.expensetracker.core.SpendView
 import com.girish.expensetracker.data.Snapshot
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -209,6 +212,7 @@ fun DonutChart(slices: List<Pair<String, Long>>, total: Long, selected: String?,
     val gross = slices.sumOf { it.second }
     val picked = slices.firstOrNull { it.first == selected }
     val progress = drawIn(slices.size)
+    val paints = remember(slices) { chartPaints(slices.map { it.first }) }
 
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
         Canvas(
@@ -240,7 +244,7 @@ fun DonutChart(slices: List<Pair<String, Long>>, total: Long, selected: String?,
                 slices.forEach { (cat, amt) ->
                     val sweep = 360f * amt / gross * progress
                     val dim = selected != null && cat != selected
-                    val color = (if (cat == "Other") OtherPaint else paintFor(cat)).let { if (dim) it.copy(alpha = 0.25f) else it }
+                    val color = paints.getValue(cat).let { if (dim) it.copy(alpha = 0.25f) else it }
                     drawArc(color, start + gapDeg / 2, (sweep - gapDeg).coerceAtLeast(0.5f), false, topLeft, arcSize,
                         style = Stroke(if (cat == selected) stroke + 6.dp.toPx() else stroke, cap = StrokeCap.Butt))
                     start += sweep
@@ -278,6 +282,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
     val top = perCycle.flatMap { it.entries }.groupBy({ it.key }, { it.value }).mapValues { it.value.sum() }
         .entries.sortedByDescending { it.value }.take(5).map { it.key }
     val stacks = perCycle.map { m -> top.map { it to (m[it] ?: 0L) } + ("Other" to m.filterKeys { it !in top }.values.sum()) }
+    val paints = remember(top) { chartPaints(top) }
     val totals = stacks.map { s -> s.sumOf { it.second } }
     val maxTotal = (totals.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val progress = drawIn(withInvestments)
@@ -328,7 +333,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
                 nonEmpty.forEachIndexed { k, (cat, amt) ->
                     val hgt = size.height * amt / maxTotal * progress
                     val top = yy - hgt
-                    val base = if (cat == "Other") OtherPaint else paintFor(cat)
+                    val base = paints[cat] ?: OtherPaint
                     val color = if (picked != null && picked != b) base.copy(alpha = 0.3f) else base
                     val isTop = k == nonEmpty.lastIndex
                     drawRoundRect(color, Offset(left, top + if (k > 0) 1.dp.toPx() else 0f), Size(barW, hgt - if (k > 0) 1.dp.toPx() else 0f),
@@ -364,7 +369,7 @@ fun MonthsBars(snap: Snapshot, withInvestments: Boolean, isNew: (Row) -> Boolean
         FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             (top + "Other").forEach { cat ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Swatch(if (cat == "Other") OtherPaint else paintFor(cat))
+                    Swatch(paints[cat] ?: OtherPaint)
                     Spacer(Modifier.width(6.dp))
                     Text(cat, style = MaterialTheme.typography.labelMedium, color = t.ink2)
                 }
@@ -426,7 +431,7 @@ class DailySeries(val days: List<java.time.LocalDate>, val now: LongArray, val p
 }
 
 fun dailySeries(snap: Snapshot, salaryMonth: Boolean): DailySeries {
-    val byDay = snap.txns.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(Ledger::ownAmount) }
+    val byDay = snap.txns.groupBy { it.day }.mapValues { (_, l) -> l.sumOf(SpendView::mine) }
     val days: List<java.time.LocalDate>
     val priorDays: List<java.time.LocalDate>
     if (salaryMonth) {
@@ -442,104 +447,12 @@ fun dailySeries(snap: Snapshot, salaryMonth: Boolean): DailySeries {
     return DailySeries(days, days.map { (byDay[it] ?: 0L).coerceAtLeast(0) }.toLongArray(), priorDays.map { (byDay[it] ?: 0L).coerceAtLeast(0) }.toLongArray())
 }
 
-/** Full-width daily bars: this period in mint (soft gradient), last period as faded grey bars behind. Tap a bar to read it. */
-@Composable
-fun DailyBars(series: DailySeries, onPick: (Int?) -> Unit, picked: Int?) {
-    val t = LocalTones.current
-    val progress = drawIn(series.days.firstOrNull() to series.days.size)
-    val maxV = maxOf(series.now.maxOrNull() ?: 0L, series.prior.maxOrNull() ?: 0L, 1L).toFloat() * 1.12f
-    val n = series.days.size
-    Canvas(
-        Modifier.fillMaxWidth().height(168.dp)
-            .semantics { contentDescription = "Daily spend, ${rupees(series.total)} this period against ${rupees(series.priorTotal)} last period" }
-            .pointerInput(n) {
-                detectTapGestures { pt ->
-                    val i = (pt.x / size.width * n).toInt().coerceIn(0, n - 1)
-                    onPick(if (i == picked) null else i)
-                }
-            },
-    ) {
-        val slot = size.width / n
-        val barW = (slot * if (n <= 7) 0.46f else 0.62f).coerceAtMost(28.dp.toPx())
-        val r = CornerRadius(minOf(barW / 2, 6.dp.toPx()))
-        for (k in 1..3) {
-            val gy = size.height * k / 4f
-            drawLine(t.hairline, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 4.dp.toPx())))
-        }
-        for (i in 0 until n) {
-            val cx = slot * i + slot / 2
-            val ph = size.height * series.prior[i] / maxV * progress
-            if (ph > 0) drawRoundRect(t.ink3.copy(alpha = 0.28f), Offset(cx - barW / 2, size.height - ph), Size(barW, ph), r)
-            val h = size.height * series.now[i] / maxV * progress
-            if (h > 0) {
-                val dim = picked != null && picked != i
-                val brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                    listOf(t.accent.copy(alpha = if (dim) 0.35f else 1f), t.accent.copy(alpha = if (dim) 0.15f else 0.55f)),
-                    startY = size.height - h, endY = size.height,
-                )
-                drawRoundRect(brush, Offset(cx - barW * 0.36f, size.height - h), Size(barW * 0.72f, h), r)
-            }
-        }
-    }
-    Gap(8.dp)
-    Row(Modifier.fillMaxWidth()) {
-        series.days.forEachIndexed { i, d ->
-            val show = n <= 7 || i % 5 == 0 || i == n - 1
-            Text(
-                if (!show) "" else if (n <= 7) d.dayOfWeek.getDisplayName(java.time.format.TextStyle.NARROW, Locale.ENGLISH) else "${d.dayOfMonth}",
-                style = DataLabel, color = if (picked == i) t.ink else t.ink3, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1,
-            )
-        }
-    }
-}
-
-/** Range readout plus comparison rows (Firnhold's stats card). */
-@Composable
-fun RangeStats(series: DailySeries, payments: Int, priorPayments: Int) {
-    val t = LocalTones.current
-    val n = series.days.size.coerceAtLeast(1)
-    val avg = series.total / n
-    val priorAvg = series.priorTotal / n
-    val best = series.now.indices.maxByOrNull { series.now[it] }
-    @Composable
-    fun StatRow(label: String, value: String, compare: String?, up: Boolean?) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.weight(1f))
-            Column(horizontalAlignment = Alignment.End) {
-                Text(value, style = AmountStyle, color = t.ink)
-                if (compare != null) Text(compare, style = DataLabel, color = when (up) { true -> t.warn; false -> t.good; null -> t.ink3 })
-            }
-        }
-    }
-    fun cmp(now: Long, before: Long): Pair<String?, Boolean?> = when {
-        before == 0L -> null to null
-        now == before -> "same as last" to null
-        now > before -> "▲ ${rupees(now - before)} vs last" to true
-        else -> "▼ ${rupees(before - now)} vs last" to false
-    }
-    val (c1, u1) = cmp(avg, priorAvg)
-    StatRow("Average per day", rupees(avg), c1, u1)
-    Hairline()
-    StatRow("Biggest day", best?.let { rupees(series.now[it]) } ?: "–", best?.let { series.days[it].format(shortDate) }, null)
-    Hairline()
-    val pd = payments - priorPayments
-    StatRow("Payments", "$payments", if (priorPayments == 0) null else if (pd == 0) "same as last" else "${if (pd > 0) "▲" else "▼"} ${abs(pd)} vs last", if (pd == 0 || priorPayments == 0) null else pd > 0)
-}
-
-/** Same point in the previous month, for fair "vs last month" deltas mid-month. */
-fun lastMonthSoFar(snap: Snapshot): Map<String, Long> {
-    val start = snap.cycleStart
-    val prevStart = Ledger.previousCycleStart(start, snap.txns)
-    val elapsed = ChronoUnit.DAYS.between(start, snap.today)
-    val end = minOf(prevStart.plusDays(elapsed), start.minusDays(1))
-    return Ledger.byCategoryIn(snap.txns, prevStart..end)
-}
-
 // ---------------------------------------------------------------- hero chart (Firnhold)
 
 /** Bucketed spend for the hero: bars per bucket, optional same-length prior period for the faded bars and grey line. */
-class HeroSeries(val labels: List<String>, val now: LongArray, val prior: LongArray?, val rangeLabel: String)
+class HeroSeries(val labels: List<String>, val now: LongArray, val prior: LongArray?, val rangeLabel: String, val from: java.time.LocalDate,
+    /** How each bar compares with a usual day or month. */
+    val heat: List<Float> = emptyList())
 
 fun heroSeries(snap: Snapshot, range: Int): HeroSeries = when (range) {
     0, 1 -> {
@@ -548,18 +461,19 @@ fun heroSeries(snap: Snapshot, range: Int): HeroSeries = when (range) {
             if (range == 0) day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)
             else if (i == 0 || (i + 1) % 7 == 0 || i == d.days.lastIndex) "${day.dayOfMonth}" else ""
         }
-        HeroSeries(labels, d.now, d.prior, "${d.days.first().format(shortDate)} – ${d.days.last().format(shortDate)}".uppercase())
+        HeroSeries(labels, d.now, d.prior, "${d.days.first().format(shortDate)} – ${d.days.last().format(shortDate)}".uppercase(), d.days.first(), d.days.map(snap::dayHeat))
     }
     else -> {
         // 2 = last four months; 3 = every month since the first payment, labelled by year.
         val all = range >= 3
         val cycles = (if (all) Ledger.cyclesSince(snap.today, snap.txns, snap.txns.minOfOrNull { it.day }) else Ledger.cycles(snap.today, snap.txns, 4)).reversed()
-        val totals = cycles.map { r -> snap.txns.filter { it.day in r }.sumOf(Ledger::monthAmount).coerceAtLeast(0) }
+        val totals = cycles.map { r -> snap.txns.filter { it.day in r }.sumOf(SpendView::mine).coerceAtLeast(0) }
         HeroSeries(
             if (all) cycles.mapIndexed { k, r -> if (k == 0 || r.start.year != cycles[k - 1].start.year) r.start.year.toString() else "" }
             else cycles.mapIndexed { k, r -> if (k == cycles.lastIndex) "Now" else cycleMonth(r.start) },
             totals.toLongArray(), null,
-            "${cycles.first().start.format(shortDate)} – ${snap.today.format(shortDate)}".uppercase(),
+            "${cycles.first().start.format(shortDate)} – ${snap.today.format(shortDate)}".uppercase(), cycles.first().start,
+            cycles.mapIndexed { k, r -> snap.monthHeat(r.start, totals[k]) },
         )
     }
 }
@@ -570,8 +484,10 @@ fun heroSeries(snap: Snapshot, range: Int): HeroSeries = when (range) {
  * beside them, plus an average line labelled on the right axis.
  */
 @Composable
-fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
+fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier, mood: Color = LocalTones.current.accent) {
     val t = LocalTones.current
+    // The glow and the line take the mood of the month; each bar has its own, against a usual day or month.
+    val tone by androidx.compose.animation.animateColorAsState(mood, androidx.compose.animation.core.tween(600), label = "mood")
     val progress = drawIn(series.labels.size to series.now.sum())
     val n = series.now.size
     val cumNow = series.now.toList().runningFold(0L) { a, b -> a + b }.drop(1)
@@ -594,7 +510,7 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
             fun cx(i: Int) = slot * i + slot / 2
             val glowCenter = Offset(w * 0.55f, lineBottom * 0.55f)
             drawCircle(
-                androidx.compose.ui.graphics.Brush.radialGradient(listOf(t.accent.copy(alpha = 0.16f), Color.Transparent), center = glowCenter, radius = size.width * 0.7f),
+                androidx.compose.ui.graphics.Brush.radialGradient(listOf(tone.copy(alpha = 0.18f), Color.Transparent), center = glowCenter, radius = size.width * 0.7f),
                 radius = size.width * 0.7f, center = glowCenter,
             )
             fun ly(v: Long) = lineBottom - (lineBottom - lineTop) * (v / lineMax)
@@ -615,12 +531,12 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
                 drawPath(path, color, style = Stroke(width, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
             }
             cumPrior?.let { line(it, t.ink3, 2.dp.toPx()) }
-            line(cumNow, t.accent, 4.dp.toPx())
+            line(cumNow, tone, 4.dp.toPx())
             if (progress >= 1f && cumNow.isNotEmpty()) {
                 val end = Offset(cx(cumNow.lastIndex), ly(cumNow.last()))
                 drawLine(t.ink3.copy(alpha = 0.5f), end, Offset(end.x, barBottom), strokeWidth = 1.dp.toPx())
                 drawCircle(t.ground, 9.dp.toPx(), end)
-                drawCircle(t.accent, 9.dp.toPx(), end, style = Stroke(3.dp.toPx()))
+                drawCircle(tone, 9.dp.toPx(), end, style = Stroke(3.dp.toPx()))
                 cumPrior?.getOrNull(cumNow.lastIndex)?.let { drawCircle(t.ink3, 4.dp.toPx(), Offset(end.x, ly(it))) }
             }
             val pair = series.prior != null
@@ -633,7 +549,7 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
                     if (h > 0) drawRoundRect(t.ink3.copy(alpha = 0.45f), Offset(x - barW - 1.dp.toPx(), barBottom - h), Size(barW, h), r)
                 }
                 val h = (barBottom - by(series.now[i])) * progress
-                if (h > 0) drawRoundRect(t.accent, Offset(if (pair) x + 1.dp.toPx() else x - barW / 2, barBottom - h), Size(barW, h), r)
+                if (h > 0) drawRoundRect(series.heat.getOrNull(i)?.let(t::mood) ?: t.accent, Offset(if (pair) x + 1.dp.toPx() else x - barW / 2, barBottom - h), Size(barW, h), r)
             }
             if (avg > 0) {
                 val ay = by(avg)
@@ -644,15 +560,18 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
         Gap(8.dp)
         Row(Modifier.fillMaxWidth().padding(end = 44.dp)) {
             if (series.labels.size <= 12) {
+                // Weekday names run into each other on a tight screen: their first letter is enough there.
+                val letters = tightWidth() && series.labels.size == 7 && series.labels.all { it.length == 3 && it[0].isLetter() }
                 series.labels.forEach { l ->
-                    Text(l, style = DataLabel, color = t.ink3, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1)
+                    Text(if (letters) l.take(1) else l, style = DataLabel, color = t.ink3, textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1)
                 }
             } else {
                 // Many buckets: each label spans its own bucket and the blank ones after it (one year label per year).
                 val runs = mutableListOf<Pair<String, Int>>()
                 series.labels.forEach { l -> if (l.isNotEmpty() || runs.isEmpty()) runs += l to 1 else runs[runs.lastIndex] = runs.last().first to runs.last().second + 1 }
                 runs.forEach { (l, n) ->
-                    Text(l, style = DataLabel, color = t.ink3, textAlign = TextAlign.Start, modifier = Modifier.weight(n.toFloat()), maxLines = 1)
+                    Text(l, style = DataLabel, color = t.ink3, textAlign = TextAlign.Start, modifier = Modifier.weight(n.toFloat()), maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Visible)
                 }
             }
         }
@@ -661,14 +580,15 @@ fun HeroChart(series: HeroSeries, modifier: Modifier = Modifier) {
 
 // ---------------------------------------------------------------- stat grid (Firnhold overview)
 
-class Stat(val label: String, val value: String, val unit: String? = null, val sub: String? = null, val up: Boolean? = null, val highlight: Boolean = false)
+class Stat(val label: String, val value: String, val unit: String? = null, val sub: String? = null, val up: Boolean? = null, val highlight: Boolean = false, val fill: Color? = null, val valueColor: Color? = null, val onClick: (() -> Unit)? = null)
 
 @Composable
 fun StatGrid(stats: List<Stat>) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        stats.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                pair.forEach { StatCard(it, Modifier.weight(1f)) }
+        // One tile a row when two would squeeze the amounts.
+        stats.chunked(if (tightWidth()) 1 else 2).forEach { pair ->
+            Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                pair.forEach { StatCard(it, Modifier.weight(1f).fillMaxHeight()) }
             }
         }
     }
@@ -678,12 +598,13 @@ fun StatGrid(stats: List<Stat>) {
 private fun StatCard(s: Stat, modifier: Modifier) {
     val t = LocalTones.current
     val onMint = Color(0xFF04211C)
-    val bg = if (s.highlight) t.accent else t.panel
+    val bg = if (s.highlight) s.fill ?: t.accent else t.panel
     val ink = if (s.highlight) onMint else t.ink
-    val ink2 = if (s.highlight) onMint.copy(alpha = 0.7f) else t.ink2
+    val ink2 = if (s.highlight) onMint.copy(alpha = 0.92f) else t.ink2
     Row(
         modifier.clip(PanelShape).background(bg)
             .then(if (s.highlight) Modifier else Modifier.border(1.dp, t.hairline, PanelShape))
+            .then(if (s.onClick != null) Modifier.clickable(onClick = s.onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -696,13 +617,14 @@ private fun StatCard(s: Stat, modifier: Modifier) {
             }
             Spacer(Modifier.width(10.dp))
         }
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(s.label, style = MaterialTheme.typography.bodySmall, color = ink2, maxLines = 1)
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(s.value, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"), color = ink, maxLines = 1)
+                Text(s.value, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"), color = s.valueColor ?: ink, maxLines = 1, autoSize = fitting(MaterialTheme.typography.headlineSmall))
                 if (s.unit != null) Text(s.unit, style = MaterialTheme.typography.bodySmall, color = ink2, modifier = Modifier.padding(start = 3.dp, bottom = 2.dp))
             }
-            if (s.sub != null) Text(s.sub, style = MaterialTheme.typography.labelMedium, color = ink2, maxLines = 1)
+            if (s.sub != null) Text(s.sub, style = MaterialTheme.typography.labelMedium, color = ink2, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
+        if (s.onClick != null) androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = ink2, modifier = Modifier.size(20.dp))
     }
 }

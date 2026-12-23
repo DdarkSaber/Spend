@@ -4,14 +4,12 @@ package com.girish.expensetracker.ui
 
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Checkbox
@@ -109,7 +107,7 @@ internal fun StatementPasswordSheet(wrong: Boolean, fileName: String, onDismiss:
             Text("Statement password", style = MaterialTheme.typography.headlineSmall, color = t.ink)
             if (fileName.isNotBlank()) Text(fileName, style = MaterialTheme.typography.titleMedium, color = t.ink)
             Text(
-                "Used once to open this PDF, then forgotten. Spend never saves it, and keeps only the transactions it reads.",
+                "The password is used once and never saved.",
                 style = MaterialTheme.typography.bodyMedium, color = t.ink2,
             )
             if (wrong) Text("That password didn't open it. Try again.", style = MaterialTheme.typography.bodyMedium, color = t.warn)

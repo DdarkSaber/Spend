@@ -36,7 +36,7 @@ object UnusualSpend {
         // when the owner typed them, so two entered one after another are not a double charge.
         recent.filter { it.parsed.source.bank != "CASH" }.sortedBy { it.receivedAt }.zipWithNext().forEach { (a, b) ->
             val same = a.amountPaise == b.amountPaise && !a.parsed.counterparty.isNullOrBlank() &&
-                normalizeName(a.parsed.counterparty!!) == normalizeName(b.parsed.counterparty.orEmpty())
+                normalizeName(a.parsed.counterparty) == normalizeName(b.parsed.counterparty.orEmpty())
             if (same && ChronoUnit.MINUTES.between(a.receivedAt, b.receivedAt) <= 10) {
                 out += Unusual("dup|${b.receivedAt}|${b.amountPaise}", "Charged twice? ${money(b.amountPaise)} at ${b.parsed.counterparty}",
                     "Two payments of the same amount ${ChronoUnit.MINUTES.between(a.receivedAt, b.receivedAt)} min apart.", b.day)

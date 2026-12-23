@@ -179,9 +179,6 @@ object Classifier {
     /** Filed by the owner as their own money moved (to their other account, a deposit): never spend. */
     const val TRANSFER = "Transfer"
 
-    /** The categories a payment can be filed under that change what kind of money movement it is. */
-    val KIND_CATEGORIES = listOf(LENT, INVESTMENT, TRANSFER)
-
     /** What kind a payment the owner filed under [category] is: a loan, an investment, a transfer, or else a spend. */
     fun kindFor(category: String): Kind = when (category) {
         LENT -> Kind.LENT

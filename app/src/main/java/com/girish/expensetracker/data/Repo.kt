@@ -33,7 +33,6 @@ import com.girish.expensetracker.core.UnusualSpend
 import com.girish.expensetracker.core.Debt
 import com.girish.expensetracker.core.Owe
 import com.girish.expensetracker.core.SplitShare
-import com.girish.expensetracker.core.Generic
 import com.girish.expensetracker.core.Kind
 import com.girish.expensetracker.core.LimitSeen
 import com.girish.expensetracker.core.People
@@ -72,7 +71,12 @@ data class Row(
     val alsoVia: List<String> = emptyList(),
     /** The imported statement row this came from (it can be filed, split and tagged like an alert). */
     val stmtId: Long? = null,
-)
+) {
+    /** What its tag and split are kept under: an alert, a cash entry or an imported statement row. */
+    val key: String? get() = smsId?.let { "sms:$it" } ?: manualId?.let { "cash:$it" } ?: stmtId?.let { "stmt:$it" }
+    /** The id a filing is kept under: an alert's, or minus a statement row's; cash entries have none. */
+    val filingId: Long? get() = smsId ?: stmtId?.let { -it }
+}
 
 /** A debit and a credit the app paired as a transfer; [before] is the debit as it read before pairing. */
 data class TransferPair(val debit: Row, val credit: Row, val before: Txn) {
@@ -105,6 +109,8 @@ data class Snapshot(
     /** Row key -> the owner's tag ("Goa trip", "office"). */
     val tags: Map<String, String> = emptyMap(),
     val trips: List<Trip> = emptyList(),
+    /** Tags the owner used, last used first. */
+    val recentTags: List<String> = emptyList(),
     /** What the owner said about each account or card. */
     val sourceMeta: Map<Source, com.girish.expensetracker.core.SourceMeta> = emptyMap(),
     /** Each account or card's latest transaction day (debit cards under their own number). */
@@ -143,8 +149,9 @@ data class Snapshot(
 
     val txns: List<Txn> by lazy { rows.map { it.txn } }
     // The owner's own spend: money to family and investments are shown on their own (Month blocks), not in these.
-    val todayTotal: Long by lazy { txns.filter { it.day == today }.sumOf(Ledger::ownAmount) }
-    val monthTotal: Long by lazy { txns.filter { it.day in today.withDayOfMonth(1)..today }.sumOf(Ledger::ownAmount) }
+    /** Home, the notification and the widget show the owner's current own spending; family and investments have their own places. */
+    val todayTotal: Long by lazy { txns.filter { it.day == today }.sumOf(com.girish.expensetracker.core.SpendView::mine) }
+    val monthTotal: Long by lazy { txns.filter { it.day in today.withDayOfMonth(1)..today }.sumOf(com.girish.expensetracker.core.SpendView::mine) }
     val cycleStart: LocalDate by lazy { Ledger.cycleStart(today, txns) }
 
     /** Every tracked credit card (or, before setup, every card seen), bank A to Z then last digits. */
@@ -230,9 +237,44 @@ data class Snapshot(
 
     /** Recurring charges, without loan instalments (those are listed as EMIs). */
     /** Rent, maid, bills, SIPs: learned from the last three finished months. */
+    /** Everyone family payments were filed for so far, besides Home. */
+    val familyNames: List<String> by lazy {
+        rows.filter { com.girish.expensetracker.core.SpendView.isFamily(it.txn) }
+            .map { com.girish.expensetracker.core.SpendView.place(it.txn, tagOf(it)).group }.distinct() - com.girish.expensetracker.core.SpendView.HOME
+    }
     val fixedCosts: List<FixedCost> by lazy { FixedCosts.find(txns, Ledger.cycles(today, txns, 4).drop(1)) }
 
     val forecast: Forecast by lazy { Forecasts.of(txns, cycleStart, today, fixedCosts) }
+
+    /** When the next salary is expected; null when none was seen lately. */
+    val nextSalary: LocalDate? by lazy { com.girish.expensetracker.core.Outlook.nextSalary(txns, today, com.girish.expensetracker.core.Ledger.salaryDay) }
+
+    /** Money expected to go out before this day has to stay in the bank. */
+    val keepUntil: LocalDate by lazy { nextSalary ?: cycleStart.plusMonths(1) }
+
+    /** Card bills, rent, SIPs and subscriptions expected in the next 30 days (or until salary, if that is later). */
+    val upcoming: List<com.girish.expensetracker.core.Upcoming> by lazy {
+        com.girish.expensetracker.core.Outlook.upcoming(txns, today, maxOf(today.plusDays(30), keepUntil), cards, fixedCosts, subscriptions, emis) { c ->
+            (c.title ?: com.girish.expensetracker.ui.sourceLabel(c.card)) + " bill"
+        }
+    }
+
+    /** What can still be spent this month; null until there is a finished month or a budget. */
+    val left: com.girish.expensetracker.core.Left? by lazy { com.girish.expensetracker.core.Outlook.left(txns, cycleStart, today, plan.budgetTotal, upcoming) }
+
+    val todayHeat: Float by lazy { com.girish.expensetracker.core.Outlook.todayHeat(txns, today, left, fixedCosts) }
+
+    private val everydayByDay: Map<LocalDate, Long> by lazy {
+        txns.groupBy { it.day }.mapValues { (_, l) -> l.sumOf { com.girish.expensetracker.core.WeekRecaps.everyday(it, fixedCosts) } }
+    }
+    private val usualDay: Long? by lazy {
+        com.girish.expensetracker.core.WeekRecaps.run { of(txns, monday(today), today, fixedCosts) }.usual?.div(7)
+    }
+    private val usualMonth: Long? by lazy { com.girish.expensetracker.core.Outlook.usualMonth(txns, today) }
+
+    /** How a day compares with a usual one (rent and bills aside), and a month with the usual month: colours the graphs. */
+    fun dayHeat(day: LocalDate): Float = com.girish.expensetracker.core.Heat.day(everydayByDay[day] ?: 0, usualDay)
+    fun monthHeat(start: LocalDate, paise: Long): Float = if (start == cycleStart) left?.heat ?: 0f else com.girish.expensetracker.core.Heat.month(paise, usualMonth)
 
     val habits: HabitsReport by lazy { Habits.of(txns, fixedCosts, today) }
 
@@ -279,7 +321,17 @@ data class Snapshot(
 
     val holdings: List<Holding> by lazy { Investments.holdings(txns, cycleStart) }
 
-    fun tagOf(row: Row): String? = (row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" } ?: row.stmtId?.let { "stmt:$it" })?.let(tags::get)
+    fun tagOf(row: Row): String? = row.key?.let(tags::get)
+
+    private val tagUses: List<com.girish.expensetracker.core.TagUse> by lazy {
+        rows.mapNotNull { r -> tagOf(r)?.let { com.girish.expensetracker.core.TagUse(it, r.txn.day) } }
+    }
+
+    /** Trips worked out from tags alone (no dates entered), newest first. */
+    val tagTrips: List<com.girish.expensetracker.core.TagTrip> by lazy { com.girish.expensetracker.core.Tags.trips(tagUses, trips) }
+
+    /** Every tag to offer for a payment on [day], best first. */
+    fun tagsFor(day: LocalDate): List<String> = com.girish.expensetracker.core.Tags.ranked(day, tagUses, trips, recentTags)
 }
 
 /** What the owner set by hand: card limits and statement days, and budgets. Amounts in paise. */
@@ -315,6 +367,10 @@ private const val KEY_NOT_SPEND = "not_spend"
 private const val KEY_FX_DONE = "fx_done"
 /** Cash entries made for a foreign charge: id|BANK|last4 per line, so the card statement's row of it replaces the entry. */
 private const val KEY_FX_LINKS = "fx_links"
+/** Money in from people that the owner said is a return: all of it lowers spend, whoever was paid. Row ids, one a line. */
+private const val KEY_RETURNED = "returned"
+/** A cash entry in a filing file. */
+private val CASH_KEY = Regex("cash:[0-9]+")
 /** Worth-a-look items the owner dismissed (their keys): not shown again, also after a backup is restored. */
 private const val KEY_LOOK_DISMISSED = "look_dismissed"
 /** A foreign charge not counted in rupees is asked about for this long, unless a statement covering it is imported. */
@@ -366,6 +422,8 @@ private const val KEY_CARD_OF_SMS = "card_of_sms"
 private const val KEY_CARD_OF_SHOP = "card_of_shop"
 private const val KEY_MARKED_PAID = "marked_paid"
 private const val KEY_ALERT_APPS = "alert_apps"
+/** Tags in the order they were last used, most recent first, one per line. */
+private const val KEY_RECENT_TAGS = "recent_tags"
 
 /** Google Messages (RCS), Truecaller (Business Chat) and Gmail (bank emails, all accounts). */
 val DEFAULT_ALERT_APPS = listOf(
@@ -748,7 +806,10 @@ class Repo(val store: Store) {
         val manuals = store.manualSince(since)
         for (m in manuals) {
             val parsed = ParsedSms(Template.MANUAL, Direction.DEBIT, m.amountPaise, CASH, m.note, m.day, null, m.category)
-            val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(m.createdAt), zone)
+            val typedAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(m.createdAt), zone)
+            // Something a friend paid on an earlier day comes before that day's transfers, so the owner's payment back
+            // settles it even when the entry was typed afterwards.
+            val at = if (m.owedTo != null && typedAt.toLocalDate() > m.day) m.day.atStartOfDay() else typedAt
             var t = Classifier.classify(parsed, at, profile, rules)
             splits["cash:${m.id}"]?.let { t = t.copy(splitWith = it) }
             // "They paid for me": the owner's spend, and owed to that person until paid back (or marked paid).
@@ -878,7 +939,11 @@ class Repo(val store: Store) {
         )
         // Loans and splits: paybacks from someone who owes money settle it instead of reducing spend.
         val owe = Owe.settle(paired)
-        val deduped = kept.zip(owe.txns) { r, t -> r.copy(txn = t) }
+        val returned = lines(KEY_RETURNED)
+        val deduped = kept.zip(owe.txns) { r, t ->
+            val back = t.kind == Kind.PERSON_CREDIT && (r.smsId ?: r.stmtId?.let { -it })?.toString() in returned
+            r.copy(txn = if (back) t.copy(plainInPaise = 0) else t)
+        }
         val transferPairs = pairIdx.map { (d, c) -> TransferPair(deduped[d], deduped[c], kept[d].txn) }.sortedByDescending { it.debit.txn.day }
         // Debit cards shown under their account: their OTPs are answered by the account's spends.
         val linkedCards = metas.values.mapNotNull { m -> m.linkedTo?.let { acc -> acc to m.source.last4 } }
@@ -919,6 +984,7 @@ class Repo(val store: Store) {
             foreign = foreign,
             tags = store.tags(),
             trips = store.trips(),
+            recentTags = recentTags(),
             sourceMeta = metas,
             collapses = l2.collapses.map { it.kept to it.dropped },
             lastActivity = lastActivity,
@@ -1084,7 +1150,8 @@ class Repo(val store: Store) {
      * A filing file (first line "# spend filing"): many past payments filed at once, as if tapped one by one.
      * Lines: "row|<id>|<category>" (id: an alert's id, or minus a statement row's id), "rule|<payee>|PERSON or
      * MERCHANT|<category>", "split|<id>|<name>|<rupees>|<label>[|settled]" (others' shares; repeat for more), "notspend|<id>",
-     * "trip|<name>|<from>|<to>" (ISO dates), "tag|<id>|<tag>".
+     * "trip|<name>|<from>|<to>" (ISO dates), "tag|<id>|<tag>" (a cash entry: "tag|cash:<id>|<tag>"),
+     * "back|<id>" (money in that is a return: it lowers spend), "unsplit|<id>" (the whole payment is the owner's again).
      */
     fun applyFiling(text: String): String {
         var rows = 0; var rules = 0; var splits = 0; var skipped = 0
@@ -1108,6 +1175,9 @@ class Repo(val store: Store) {
                 }
                 f[0] == "notspend" && id != null -> { markNotSpend(id); rows++ }
                 f[0] == "tag" && id != null && f.size >= 3 -> { store.setTag(if (id < 0) "stmt:${-id}" else "sms:$id", f[2]); rows++ }
+                f[0] == "tag" && f.size >= 3 && CASH_KEY.matches(f[1]) -> { store.setTag(f[1], f[2]); rows++ }
+                f[0] == "back" && id != null -> { store.setSetting(KEY_RETURNED, (lines(KEY_RETURNED) + id.toString()).distinct().joinToString(NL)); rows++ }
+                f[0] == "unsplit" && id != null -> { store.setSplit(if (id < 0) "stmt:${-id}" else "sms:$id", emptyList()); rows++ }
                 f[0] == "trip" && f.size >= 4 -> {
                     val from = runCatching { LocalDate.parse(f[2]) }.getOrNull()
                     val to = runCatching { LocalDate.parse(f[3]) }.getOrNull()
@@ -1156,7 +1226,7 @@ class Repo(val store: Store) {
      * The owner entered a foreign charge in rupees: a cash entry now, linked to the card so that the card statement's
      * own row of the charge (the exact rupees) replaces it once imported.
      */
-    fun enterForeign(charge: Unusual, day: LocalDate, paise: Long, note: String, category: String) {
+    fun enterForeign(charge: Unusual, day: LocalDate, paise: Long, note: String, category: String): Long {
         val id = store.addManual(day, paise, note, category)
         val bank = Regex("On your (\\w+) card").find(charge.text)?.groupValues?.get(1)
         if (id > 0 && bank != null) {
@@ -1164,6 +1234,7 @@ class Repo(val store: Store) {
             store.setSetting(KEY_FX_LINKS, (lines(KEY_FX_LINKS) + "$id|$bank|$last4").joinToString(NL))
         }
         foreignEntered(charge.key)
+        return id
     }
 
     private fun fxLinks(): Map<Long, FxLink> = lines(KEY_FX_LINKS).mapNotNull { l ->
@@ -1208,16 +1279,77 @@ class Repo(val store: Store) {
     /** Save a layout taught from an unread SMS; that SMS and every later one like it are read from now on. */
     fun teach(layout: LearnedLayout) = store.addLearned(layout)
 
-    fun setTag(row: Row, tag: String) { rowKey(row)?.let { store.setTag(it, tag) } }
+    fun setTag(row: Row, tag: String) { setTags(listOf(row), tag) }
+
+    /** The same tag on several payments (blank removes it), in the spelling already in use. Returns it as saved. */
+    fun setTags(rows: List<Row>, tag: String): String = tagKeys(rows.mapNotNull(Row::key), tag)
+
+    /** Tag a cash entry just added. */
+    fun tagCash(id: Long, tag: String) { if (tag.isNotBlank()) tagKeys(listOf("cash:$id"), tag) }
+
+    private fun tagKeys(keys: List<String>, tag: String): String {
+        val saved = if (tag.isBlank()) "" else com.girish.expensetracker.core.Tags.canonical(tag, store.trips().map { it.name } + store.tags().values)
+        keys.forEach { store.setTag(it, saved) }
+        if (saved.isNotEmpty()) store.setSetting(KEY_RECENT_TAGS, com.girish.expensetracker.core.Tags.touch(recentTags(), saved).joinToString("\n"))
+        return saved
+    }
+
+    /** Undo of [setTags]: each payment back to the tag it had. */
+    fun restoreTags(before: Map<String, String?>) = before.forEach { (key, tag) -> store.setTag(key, tag.orEmpty()) }
+
+    /** Last used first ([lines] is a set, which keeps the order they were written in). */
+    fun recentTags(): List<String> = lines(KEY_RECENT_TAGS).toList()
+
+    /** File several payments as [category], each on its own (no rule for the payee). Returns what undoes it. */
+    fun fileAll(rows: List<Row>, category: String, type: PayeeType?): Map<Long, Pair<PayeeType?, String>?> {
+        val old = store.overrides()
+        return rows.mapNotNull { r -> r.filingId?.let { it to r } }.associate { (id, r) ->
+            store.setOverride(id, category, type ?: r.txn.payeeType)
+            id to old[id]
+        }
+    }
+
+    fun restoreFiling(before: Map<Long, Pair<PayeeType?, String>?>) = before.forEach { (id, f) ->
+        if (f == null) store.deleteOverride(id) else store.setOverride(id, f.second, f.first)
+    }
 
     /** Row key for splits and tags: alerts, cash entries and imported statement rows. */
-    fun rowKey(row: Row): String? = row.smsId?.let { "sms:$it" } ?: row.manualId?.let { "cash:$it" } ?: row.stmtId?.let { "stmt:$it" }
+    fun rowKey(row: Row): String? = row.key
 
     fun setSplit(row: Row, shares: List<SplitShare>) { rowKey(row)?.let { store.setSplit(it, shares) } }
 
     /** "They paid for me": [name] paid [paise] for the owner (counts as the owner's spend; the owner owes them). */
     fun addTheyPaid(day: LocalDate, paise: Long, name: String, label: String?, category: String, note: String) =
         store.addManual(day, paise, note.ifBlank { "Paid by $name" }, category, name, label)
+
+    /** What [settleUp] changed, to undo it. */
+    data class SettledUp(val entries: List<Long>, val splitsBefore: Map<String, List<SplitShare>>)
+
+    /**
+     * Add what friends paid for the owner on a shared trip ([parts]), as one entry each, dated [day] and tagged
+     * [tag]. [closedBy] is the transfer that ended it: the entries go just before it, so it settles them.
+     * [reopen]: people whose shares were ticked "paid" by hand; those count again and are cancelled by the entries.
+     */
+    fun settleUp(
+        parts: List<com.girish.expensetracker.core.SettleUp.Part>, day: LocalDate, category: String, note: String, tag: String?,
+        closedBy: Row?, reopen: (SplitShare) -> Boolean = { false },
+    ): SettledUp {
+        val before = store.splits().filterValues { l -> l.any { it.settled && reopen(it) } }
+        before.forEach { (key, shares) -> store.setSplit(key, shares.map { if (it.settled && reopen(it)) it.copy(settled = false) else it }) }
+        val zone = ZoneId.systemDefault()
+        // Never after the transfer: on its own day one second before it, else at the day's start (see snapshot).
+        val at = closedBy?.txn?.receivedAt?.takeIf { it.toLocalDate() == day }?.minusSeconds(1) ?: LocalDateTime.now(zone)
+        val ids = parts.map { p ->
+            store.addManual(day, p.paise, note.ifBlank { "Paid by ${p.name}" }, category, p.name, p.label, at.atZone(zone).toInstant().toEpochMilli())
+        }
+        if (!tag.isNullOrBlank()) tagKeys(ids.map { "cash:$it" }, tag)
+        return SettledUp(ids, before)
+    }
+
+    fun undoSettleUp(s: SettledUp) {
+        s.entries.forEach { store.setTag("cash:$it", ""); store.deleteManual(it) }
+        s.splitsBefore.forEach { (k, v) -> store.setSplit(k, v) }
+    }
 
     /** smsId -> person label for credits the owner put under a person ("paid on their behalf"). */
     fun creditPersons(): Map<Long, String> = lines(KEY_CREDIT_PERSON).mapNotNull { l ->
@@ -1457,6 +1589,15 @@ class Repo(val store: Store) {
         for (s in com.girish.expensetracker.ui.DemoData.messages()) {
             if (store.insertSms(s.sender, s.body, s.at.atZone(zone).toInstant().toEpochMilli())) n++
         }
+        // A few payments filed for family, so its pages have something to show.
+        val out = snapshot().rows.filter { it.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT }
+        fun family(who: String, what: String?, pick: (Row) -> Boolean) = out.filter(pick).let {
+            fileAll(it, com.girish.expensetracker.core.SpendView.FOR_FAMILY, null)
+            setTags(it, com.girish.expensetracker.core.SpendView.familyTag(who, what))
+        }
+        family("Sister", null) { it.txn.parsed.counterparty.orEmpty().startsWith("ALICE") }
+        family("Brother", "Card") { it.txn.parsed.source.last4 == "8888" }
+        family(com.girish.expensetracker.core.SpendView.HOME, "Home things") { it.txn.parsed.counterparty.orEmpty().contains("CROMA") }
         return n
     }
 }

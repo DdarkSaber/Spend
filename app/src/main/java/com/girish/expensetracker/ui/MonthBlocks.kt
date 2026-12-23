@@ -22,8 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.Ledger
+import com.girish.expensetracker.core.SpendView
 import com.girish.expensetracker.core.MonthReport
-import com.girish.expensetracker.core.StatementText
 import com.girish.expensetracker.data.Row as TxRow
 import com.girish.expensetracker.data.Snapshot
 import java.time.LocalDate
@@ -41,21 +41,6 @@ internal object MonthPage {
 }
 
 private val dayMon = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
-
-/** How a family purpose reads. */
-internal fun purposeLabel(c: String): String = when (c) {
-    Ledger.FAMILY -> "Not sorted yet"
-    "Family · Home" -> "Home support"
-    Ledger.SAVED_FOR_ME -> "Saved for me (FD, chit)"
-    "Add-on card" -> "Their spend (add-on cards)"
-    else -> c.removePrefix("Family · ")
-}
-
-/** Who a family payment went to: an add-on card's holder, else the payee. */
-internal fun familyPerson(r: TxRow): String =
-    r.txn.parsed.narration?.substringAfter(StatementText.ADDON_MARK, "")?.takeIf { it.isNotBlank() }?.trim()
-        ?: r.rawBody?.substringAfter(StatementText.ADDON_MARK, "")?.takeIf { it.isNotBlank() }?.trim()
-        ?: r.txn.parsed.counterparty?.takeIf { it.isNotBlank() } ?: "Someone"
 
 /** One tappable block: a small label, one big number, one line under it. */
 @Composable
@@ -99,6 +84,9 @@ internal fun SegmentBar(parts: List<Pair<Long, androidx.compose.ui.graphics.Colo
 @Composable
 private fun MiniBar(parts: List<Pair<Long, androidx.compose.ui.graphics.Color>>) = SegmentBar(parts, 10.dp, Modifier.padding(top = 12.dp))
 
+/** Beside the mint of own spend and the rose of family, so the three are told apart at a glance. */
+private val InvestedPaint = androidx.compose.ui.graphics.Color(0xFF4E9BF5)
+
 /** Where the month's money went, as one coloured bar: your spend, family, invested, and what's left. */
 @Composable
 private fun MoneyBar(r: MonthReport, familyTotal: Long) {
@@ -106,8 +94,8 @@ private fun MoneyBar(r: MonthReport, familyTotal: Long) {
     val parts = listOf(
         Triple("Your spend", r.own.coerceAtLeast(0), t.accent),
         Triple("Family", familyTotal.coerceAtLeast(0), t.warn),
-        Triple("Invested", r.invested.coerceAtLeast(0), t.good),
-        Triple("Left", (r.moneyIn - r.own - r.family - r.invested).coerceAtLeast(0), t.hairline),
+        Triple("Invested", r.invested.coerceAtLeast(0), InvestedPaint),
+        Triple("Not spent", (r.moneyIn - r.own - r.family - r.invested).coerceAtLeast(0), t.hairline),
     ).filter { it.second > 0 }
     val whole = parts.sumOf { it.second }.coerceAtLeast(1)
     Panel {
@@ -127,9 +115,9 @@ private fun MoneyBar(r: MonthReport, familyTotal: Long) {
 }
 
 /** The month at a glance: a few blocks, each opening the page with everything behind it. */
-internal fun LazyListScope.monthBlocks(snap: Snapshot, r: MonthReport, sixMonths: List<Pair<LocalDate, Long>>, onOpen: (Int) -> Unit, onCards: () -> Unit) {
+internal fun LazyListScope.monthBlocks(snap: Snapshot, r: MonthReport, sixMonths: List<Pair<LocalDate, Long>>, onOpen: (Int) -> Unit, onCards: () -> Unit, onCategory: (String) -> Unit = {}) {
     item {
-        val top = r.byCategory.filter { (c, v) -> v > 0 && !Ledger.notMine(c) }.toList().sortedByDescending { it.second }.take(3)
+        val top = r.byCategory.filter { (c, v) -> v > 0 && c !in NOT_MINE }.toList().sortedByDescending { it.second }.take(3)
         Block(
             "Your spend", rupees(r.own),
             listOfNotNull(
@@ -138,35 +126,31 @@ internal fun LazyListScope.monthBlocks(snap: Snapshot, r: MonthReport, sixMonths
             ).joinToString(" · "),
             big = true, onClick = { onOpen(MonthPage.SPEND) },
         ) {
-            val own = r.byCategory.filter { (c, v) -> v > 0 && !Ledger.notMine(c) }.toList().sortedByDescending { it.second }
-            if (own.isNotEmpty()) DonutChart(topWithOther(own), r.own, null) { onOpen(MonthPage.SPEND) }
+            val own = r.byCategory.filter { (c, v) -> v > 0 && c !in NOT_MINE }.toList().sortedByDescending { it.second }
+            if (own.isNotEmpty()) DonutChart(topWithOther(own), r.own, null) { c -> if (c == null || c == "Other") onOpen(MonthPage.SPEND) else onCategory(c) }
             if (top.isNotEmpty()) Text(top.joinToString(" · ") { "${it.first} ${rupees(it.second)}" }, style = MaterialTheme.typography.bodyLarge,
                 color = LocalTones.current.ink, modifier = Modifier.padding(top = 8.dp))
             r.largestPurchase?.let { lp ->
-                Text("Largest: ${rupees(Ledger.ownAmount(lp))}" + (lp.parsed.counterparty?.let { " at ${it.take(22)}" } ?: ""),
+                Text("Largest: ${rupees(SpendView.mine(lp))}" + (lp.parsed.counterparty?.let { " at ${it.take(22)}" } ?: ""),
                     style = MaterialTheme.typography.bodyMedium, color = LocalTones.current.ink2, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
     item { MoneyBar(r, r.family) }
     item {
-        val familyRows = snap.rows.filter { it.txn.day in r.range && Ledger.isFamily(it.txn) }
-        val familyTotal = familyRows.sumOf { it.txn.ownPaise }
-        val byPurpose = familyRows.groupBy { it.txn.category }.mapValues { (_, l) -> l.sumOf { it.txn.ownPaise } }.toList().sortedByDescending { it.second }
+        val familyRows = snap.rows.filter { it.txn.day in r.range && SpendView.isFamily(it.txn) }
+        val familyTotal = familyRows.sumOf { SpendView.family(it.txn) }
+        val groups = familyGroups(snap, familyRows)
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Block("Family", if (familyTotal > 0) rupees(familyTotal) else "–",
-                byPurpose.take(2).joinToString("\n") { "${purposeLabel(it.first)} ${rupees(it.second)}" }.ifEmpty { "Nothing sent this month" },
-                Modifier.weight(1f).fillMaxHeight(), onClick = { onOpen(MonthPage.FAMILY) }) {
-                val t = LocalTones.current
-                val shades = listOf(t.warn, t.accent, t.good, t.ink3, t.edge)
-                if (byPurpose.isNotEmpty()) MiniBar(byPurpose.mapIndexed { i, (_, v) -> v to shades[i % shades.size] })
-            }
+                groups.take(2).joinToString("\n") { "${it.first} ${rupees(it.second)}" }.ifEmpty { "Nothing this month" },
+                Modifier.weight(1f).fillMaxHeight(), onClick = { onOpen(MonthPage.FAMILY) })
             Block(if (r.moneyIn > 0) "Saved" else "Invested", rupees(if (r.moneyIn > 0) r.saved else r.invested),
                 if (r.moneyIn > 0) "Invested ${rupees(r.invested)}\nMoney in ${rupees(r.moneyIn)}" else "No money in yet",
                 Modifier.weight(1f).fillMaxHeight(), onClick = { onOpen(MonthPage.WEALTH) }) {
                 val t = LocalTones.current
                 // Saved as a share of money in: the filled part is kept, the rest went out.
-                if (r.moneyIn > 0) MiniBar(listOf(r.invested.coerceAtLeast(0) to t.good, (r.saved - r.invested).coerceAtLeast(0) to t.accent,
+                if (r.moneyIn > 0) MiniBar(listOf(r.invested.coerceAtLeast(0) to InvestedPaint, (r.saved - r.invested).coerceAtLeast(0) to t.accent,
                     (r.moneyIn - r.saved.coerceAtLeast(0)).coerceAtLeast(0) to t.hairline))
             }
         }
@@ -198,7 +182,7 @@ internal fun LazyListScope.monthBlocks(snap: Snapshot, r: MonthReport, sixMonths
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(compact(v), style = MaterialTheme.typography.labelMedium, color = if (now) t.ink else t.ink2, maxLines = 1)
                         Box(Modifier.padding(top = 4.dp).fillMaxWidth(0.7f).height((70 * v / max).toInt().coerceAtLeast(3).dp)
-                            .background(if (now) t.accent else t.accent.copy(alpha = 0.45f), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
+                            .background(t.mood(snap.monthHeat(m, v)).copy(alpha = if (now) 1f else 0.5f), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)))
                         Text(m.format(DateTimeFormatter.ofPattern("MMM", Locale.ENGLISH)), style = MaterialTheme.typography.labelLarge, color = if (now) t.ink else t.ink2,
                             modifier = Modifier.padding(top = 4.dp))
                     }
@@ -234,20 +218,22 @@ private fun Lines(title: String, items: List<Pair<String, Long>>) {
     }
 }
 
-/** Family: what went home, by purpose and by person, and each payment (tap one to say what it was for). */
-internal fun LazyListScope.familyPage(snap: Snapshot, range: ClosedRange<LocalDate>, isNew: (TxRow) -> Boolean, onRow: (TxRow) -> Unit) {
-    val rows = snap.rows.filter { it.txn.day in range && Ledger.isFamily(it.txn) }.sortedByDescending { it.txn.receivedAt }
-    if (rows.isEmpty()) {
-        item { Panel { Text("Nothing filed under Family this month. Tap a payment anywhere and pick a Family purpose (Home, Saved for me, Gift, Medical).", style = MaterialTheme.typography.bodyLarge, color = LocalTones.current.ink2) } }
+/** What went to family, by block (Home, Brother), always in the same order. */
+internal fun familyGroups(snap: Snapshot, rows: List<TxRow>): List<Pair<String, Long>> =
+    rows.groupBy { SpendView.place(it.txn, snap.tagOf(it)).group }.mapValues { (_, l) -> l.sumOf { SpendView.family(it.txn) } }
+        .filterValues { it != 0L }.toList().sortedWith(compareBy(SpendView.groups) { it.first })
+
+/** Family: one line a block, each opening what is inside it. */
+internal fun LazyListScope.familyPage(snap: Snapshot, range: ClosedRange<LocalDate>, onLook: (Look) -> Unit) {
+    val rows = snap.rows.filter { it.txn.day in range && SpendView.isFamily(it.txn) }
+    val groups = familyGroups(snap, rows)
+    val kept = rows.filter { it.txn.category == Ledger.SAVED_FOR_ME }.sumOf { it.txn.ownPaise }
+    if (groups.isEmpty() && kept == 0L) {
+        item { Panel { Text("Nothing for family this month. Tap a payment, file it as “For family” and pick who it was for.", style = MaterialTheme.typography.bodyLarge, color = LocalTones.current.ink2) } }
         return
     }
-    item { Lines("By purpose", rows.groupBy { purposeLabel(it.txn.category) }.mapValues { (_, l) -> l.sumOf { it.txn.ownPaise } }.toList().sortedByDescending { it.second }) }
-    item { Lines("By person", rows.groupBy { familyPerson(it) }.mapValues { (_, l) -> l.sumOf { it.txn.ownPaise } }.toList().sortedByDescending { it.second }) }
-    item {
-        Text("Tap a payment to say what it was for. “Saved for me” (an FD or chit your family keeps for you) counts as your savings, not as money gone.",
-            style = MaterialTheme.typography.bodyMedium, color = LocalTones.current.ink2)
-    }
-    item { Panel { PanelHeader("Payments"); rows.forEach { TxnRow(it, isNew(it), onRow, showDate = true) } } }
+    item { Panel { groups.forEachIndexed { i, (g, v) -> if (i > 0) Hairline(); LookLine(g, v) { onLook(Look(range.start.year, range.start.monthValue, family = true, group = g)) } } } }
+    if (kept > 0) item { Text("${rupees(kept)} they keep for you (FD, chit) counts as your savings.", style = MaterialTheme.typography.bodyLarge, color = LocalTones.current.ink2) }
 }
 
 /** Saved and invested: the month's savings, where the investments went, and money sent abroad. */
@@ -280,7 +266,7 @@ internal fun LazyListScope.wealthPage(snap: Snapshot, r: MonthReport, isNew: (Tx
     if (abroad.isNotEmpty()) item {
         Panel {
             PanelHeader("Sent abroad", rupees(abroad.sumOf { it.txn.amountPaise }))
-            Text("Tap one to say what it was: foreign stocks (an investment), family abroad, or spent abroad. The bank's GST on it shows under Bank charges.",
+            Text("Tap one to say what it was for.",
                 style = MaterialTheme.typography.bodyMedium, color = LocalTones.current.ink2, modifier = Modifier.padding(bottom = 6.dp))
             abroad.forEach { TxnRow(it, isNew(it), onRow, showDate = true) }
         }

@@ -2,27 +2,13 @@
 
 package com.girish.expensetracker.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import com.girish.expensetracker.core.normalizeName
 import com.girish.expensetracker.core.Ledger
 import com.girish.expensetracker.data.AutoBackup
+import com.girish.expensetracker.data.PhoneBackup
 import com.girish.expensetracker.data.Snapshot
-import com.girish.expensetracker.data.StatementRow
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** Draws whichever [Sheet] is open and turns its result into one controller action. */
 @Composable
@@ -42,10 +28,16 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             val row = sheet.row
             RowSheet(
                 row = row, onDismiss = close,
-                onRetag = { type, category, onlyThis ->
+                familyNames = snap.familyNames,
+                onRetag = { type, category, onlyThis, familyTag ->
                     val payee = row.txn.parsed.counterparty.orEmpty()
                     ctl.act {
                         if (onlyThis) overrideRow(row, category, type) else retag(payee, type, category)
+                        if (familyTag != null) setTags(
+                            if (onlyThis) listOf(row)
+                            else snap.rows.filter { r -> r.txn.parsed.direction == com.girish.expensetracker.core.Direction.DEBIT && r.txn.parsed.counterparty?.let(::normalizeName) == normalizeName(payee) },
+                            familyTag,
+                        )
                         if (onlyThis) "This payment is now ${categoryLabel(category)}" else "Every payment to “$payee” is now ${categoryLabel(category)}"
                     }
                 },
@@ -60,8 +52,8 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
                 onAssignCredit = if ((row.smsId != null || row.stmtId != null) && row.txn.parsed.direction == com.girish.expensetracker.core.Direction.CREDIT &&
                     row.txn.kind in setOf(com.girish.expensetracker.core.Kind.PERSON_CREDIT, com.girish.expensetracker.core.Kind.REPAID, com.girish.expensetracker.core.Kind.INCOME)) ({ ctl.sheet = Sheet.AssignCredit(row) }) else null,
                 onShop = if (com.girish.expensetracker.core.Shops.isShopPayment(row.txn)) ({ ctl.sheet = null; ctl.page = Page.Shop(com.girish.expensetracker.core.Shops.keyOf(snap.txns, row.txn.parsed.counterparty!!)) }) else null,
-                tag = snap.tagOf(row), knownTags = (snap.tags.values + snap.trips.map { it.name }).distinct().sorted(),
-                onTag = { tag -> ctl.act(closeSheet = false) { setTag(row, tag); if (tag.isBlank()) "Tag removed" else "Tagged “${tag.trim()}”" } },
+                tag = snap.tagOf(row), knownTags = snap.tagsFor(row.txn.day),
+                onTag = { tag -> ctl.act(closeSheet = false) { val saved = setTags(listOf(row), tag); if (saved.isEmpty()) "Tag removed" else "Tagged “$saved”" } },
                 onReport = { reason ->
                     ctl.act {
                         if (com.girish.expensetracker.data.Issues.report(ctl.context, row, reason)) "Reported: $reason. It goes with the next debug bundle"
@@ -73,9 +65,48 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
 
         is Sheet.TheyPaid -> {
             val all = people(snap)
-            TheyPaidSheet(all, all.firstOrNull { it.key == sheet.personKey }, onDismiss = close) { day, paise, name, label, category, note ->
-                ctl.act { addTheyPaid(day, paise, name, label, category, note); "Added ${rupees(paise)} · you owe $name" }
+            TheyPaidSheet(all, all.firstOrNull { it.key == sheet.personKey }, onDismiss = close, tagsFor = snap::tagsFor) { day, paise, name, label, category, note, tag ->
+                ctl.act { tagCash(addTheyPaid(day, paise, name, label, category, note), tag); "Added ${rupees(paise)} · you owe $name" }
             }
+        }
+
+        is Sheet.SettleUp -> {
+            val all = people(snap)
+            SettleUpSheet(snap, all, all.firstOrNull { it.key == sheet.personKey }, onDismiss = close) { c ->
+                var done: com.girish.expensetracker.data.Repo.SettledUp? = null
+                ctl.act(undo = { done?.let { undoSettleUp(it) } }) {
+                    done = settleUp(c.parts, c.day, c.category, "", c.tag, c.closedBy, c.reopen)
+                    "Added ${rupees(c.parts.sumOf { it.paise })} paid by ${c.parts.joinToString { it.name }}"
+                }
+            }
+        }
+
+        is Sheet.BulkTag -> {
+            val rows = sheet.rows
+            val before = rows.mapNotNull { r -> r.key?.let { it to snap.tags[it] } }.toMap()
+            BulkTagSheet(rows, bulkTags(snap, rows), before.values.any { it != null }, onDismiss = close) { tag ->
+                ctl.selection.clear()
+                ctl.act(undo = { restoreTags(before) }) {
+                    val saved = setTags(rows, tag)
+                    if (saved.isEmpty()) "Removed the tags of ${count(rows.size, "payment")}" else "Tagged ${count(rows.size, "payment")} “$saved”"
+                }
+            }
+        }
+
+        is Sheet.BulkFile -> BulkFileSheet(sheet.rows, snap.familyNames, onDismiss = close) { rows, category, type, familyTag ->
+            ctl.selection.clear()
+            var before: Map<Long, Pair<com.girish.expensetracker.core.PayeeType?, String>?> = emptyMap()
+            val tags = rows.mapNotNull { r -> r.key?.let { it to snap.tags[it] } }.toMap()
+            ctl.act(undo = { restoreFiling(before); if (familyTag != null) restoreTags(tags) }) {
+                before = fileAll(rows, category, type)
+                if (familyTag != null) setTags(rows, familyTag)
+                "Filed ${count(rows.size, "payment")} as ${categoryLabel(category)}"
+            }
+        }
+
+        is Sheet.TripAdd -> TripAddSheet(sheet.trip.name, androidx.compose.runtime.remember(sheet) { tripNear(snap, sheet.trip) }, onDismiss = close) { rows ->
+            val before = rows.mapNotNull { r -> r.key?.let { it to snap.tags[it] } }.toMap()
+            ctl.act(undo = { restoreTags(before) }) { setTags(rows, sheet.trip.name); "Added ${count(rows.size, "payment")} to ${sheet.trip.name}" }
         }
 
         is Sheet.AssignCredit -> AssignCreditSheet(sheet.row, people(snap), assigned = (sheet.row.smsId ?: sheet.row.stmtId?.let { -it })?.let { it in ctl.repo.creditPersons() } == true, onDismiss = close) { p ->
@@ -92,6 +123,23 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
                 ctl.act { nameDebit(sheet.row, name); if (name == null) "Back to what the bank printed" else "Sent to $name" }
             }
         }
+
+        Sheet.DebugBundle -> DebugBundleSheet(
+            onDismiss = close,
+            onSave = {
+                ctl.act {
+                    val zip = com.girish.expensetracker.data.DebugBundle.build(ctl.context, store)
+                    if (com.girish.expensetracker.data.DebugBundle.saveToDownloads(ctl.context, zip)) "Saved ${zip.name} to Downloads" else "Couldn't save it to Downloads"
+                }
+            },
+            onShare = {
+                ctl.act {
+                    val zip = com.girish.expensetracker.data.DebugBundle.build(ctl.context, store)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.girish.expensetracker.data.DebugBundle.share(ctl.context, zip) }
+                    null
+                }
+            },
+        )
 
         Sheet.Transfers -> TransfersSheet(snap.transferPairs, onDismiss = close) { p -> ctl.act { notTransfer(p); "Undone: both count as they read again" } }
 
@@ -147,14 +195,9 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             ctl.act { setBudget(null, total); perCat.forEach { (c, v) -> setBudget(c, v) }; "Budgets saved" }
         }
 
-        is Sheet.Password -> PasswordSheet(restoring = sheet.purpose == Sheet.Password.Purpose.RESTORE, onDismiss = close) { pw ->
-            ctl.sheet = null
-            when (sheet.purpose) {
-                Sheet.Password.Purpose.SAVE -> pickers.saveBackup(pw)
-                Sheet.Password.Purpose.RESTORE -> pickers.restoreBackup(pw)
-                Sheet.Password.Purpose.AUTO -> pickers.startAutoBackup(pw)
-            }
-        }
+        Sheet.RecoveryCode -> RecoveryCodeSheet(onDismiss = close) { AutoBackup.codeSaved(ctl.context); ctl.sheet = null; ctl.reload() }
+
+        is Sheet.Restore -> RestoreSheet(sheet, hasData = snap.rows.isNotEmpty(), onDismiss = close) { typed -> ctl.restore(sheet, typed) }
 
         Sheet.Imports -> ImportsSheet(ctl, snap, onDismiss = close)
         Sheet.AlertApps -> AlertAppsSheet(
@@ -217,11 +260,11 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             }
         }
 
-        Sheet.Cash -> AddCashSheet(onDismiss = close) { day, paise, note, category ->
-            ctl.act { store.addManual(day, paise, note, category); "Added ${rupees(paise)} cash · $category" }
+        Sheet.Cash -> AddCashSheet(onDismiss = close, tagsFor = snap::tagsFor, familyNames = snap.familyNames) { day, paise, note, category, tag ->
+            ctl.act { tagCash(store.addManual(day, paise, note, category), tag); "Added ${rupees(paise)} cash · $category" }
         }
 
-        is Sheet.Foreign -> AddCashSheet(onDismiss = close, foreign = sheet.charge) { day, paise, note, category ->
+        is Sheet.Foreign -> AddCashSheet(onDismiss = close, foreign = sheet.charge) { day, paise, note, category, _ ->
             ctl.act { enterForeign(sheet.charge, day, paise, note, category); "Added ${rupees(paise)} · $category" }
         }
 
@@ -243,31 +286,19 @@ internal fun SheetHost(ctl: AppController, snap: Snapshot, pickers: Pickers) {
             ctl.act { teach(layout); "Learned. SMS like this are read from now on." }
         }
 
-        Sheet.AutoBackup -> AutoBackupSheet(
-            state = AutoBackup.state(ctl.context), onDismiss = close,
-            onNow = { ctl.act { AutoBackup.runNow(ctl.context, store); AutoBackup.state(ctl.context).lastError?.let { "Backup failed: $it" } ?: "Backed up" } },
-            onOff = { AutoBackup.disable(ctl.context); ctl.sheet = null; ctl.say("Automatic backup off"); ctl.reload() },
-        )
-    }
-}
-
-private val whenFormat = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
-
-/** Status of the weekly backup, with "back up now" and "turn off". */
-@Composable
-private fun AutoBackupSheet(state: AutoBackup.State, onDismiss: () -> Unit, onNow: () -> Unit, onOff: () -> Unit) {
-    val t = LocalTones.current
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Automatic backup", style = MaterialTheme.typography.headlineSmall, color = t.ink)
-            Text(
-                "Every week an encrypted copy is saved to the file you picked (Google Drive uploads it). " +
-                    "Last backup: " + (if (state.lastMillis > 0) Instant.ofEpochMilli(state.lastMillis).atZone(ZoneId.systemDefault()).format(whenFormat) else "never") + ".",
-                style = MaterialTheme.typography.bodyMedium, color = t.ink2,
+        Sheet.AutoBackup -> AutoBackup.state(ctl.context).let { file ->
+            AutoBackupSheet(
+                phone = PhoneBackup.state(ctl.context), file = file, onDismiss = close,
+                onPhone = { on -> ctl.act(closeSheet = false) { PhoneBackup.setOn(ctl.context, store, on); null } },
+                onFile = { on ->
+                    ctl.sheet = null
+                    if (on) pickers.startAutoBackup() else { AutoBackup.disable(ctl.context); ctl.say("No longer saving to a file"); ctl.reload() }
+                },
             )
-            state.lastError?.let { Text("Last attempt failed: $it", style = MaterialTheme.typography.bodySmall, color = t.warn) }
-            PrimaryButton("Back up now", onNow)
-            TextButton(onClick = onOff, modifier = Modifier.fillMaxWidth()) { Text("Turn off", color = t.warn) }
         }
     }
 }
+
+/** Tags to offer for several payments: those that suit the day in the middle of them. */
+private fun bulkTags(snap: Snapshot, rows: List<com.girish.expensetracker.data.Row>): List<String> =
+    snap.tagsFor(rows.map { it.txn.day }.sorted().let { it.getOrNull(it.size / 2) } ?: snap.today)

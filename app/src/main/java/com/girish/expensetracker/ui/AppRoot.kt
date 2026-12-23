@@ -44,7 +44,6 @@ import com.girish.expensetracker.notify.Notifier
 import com.girish.expensetracker.notify.Digest
 import com.girish.expensetracker.data.AutoBackup
 import com.girish.expensetracker.sms.Importer
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -58,11 +57,11 @@ internal val dayMonth: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", 
 internal val screenPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp)
 
 /** Left out by "My spend only": money that went out but wasn't spent on the owner (investments, home, add-on cards). */
-val NOT_MINE = setOf("Investment", "Family", "Add-on card") + com.girish.expensetracker.core.Ledger.FAMILY_PURPOSES
+val NOT_MINE = setOf("Investment", "Family", "Add-on card", com.girish.expensetracker.core.SpendView.FOR_FAMILY) + com.girish.expensetracker.core.Ledger.FAMILY_PURPOSES
 
 val CATEGORIES = listOf(
     "Food", "Groceries", "Fuel", "Transport", "Travel", "Abroad", "Medical", "Personal care", "Entertainment", "Shopping",
-    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", "Family", "Family · Home", "Family · Saved for me", "Family · Gift", "Family · Medical", "Add-on card", "Bank charges", "Cash", "People", "Private", "Uncategorised",
+    "Bills", "Bills & EMI", "Rent", "Household", "Subscriptions", "Vehicle", "Education", "Gifts", com.girish.expensetracker.core.SpendView.FOR_FAMILY, "Family · Saved for me", "Bank charges", "Cash", "People", "Private", "Uncategorised",
 )
 
 /** How a filing choice reads on its chip: the ones that are not spend say so. */
@@ -102,8 +101,12 @@ fun AppRoot(
     onTheme: (String) -> Unit = {},
     lockOn: Boolean = false,
     onLock: (Boolean) -> Unit = {},
+    screenshotsOn: Boolean = false,
+    onScreenshots: (Boolean) -> Unit = {},
     openSms: Long? = null,
     onSmsOpened: () -> Unit = {},
+    openWeek: Boolean = false,
+    onWeekOpened: () -> Unit = {},
     sharedStatement: android.net.Uri? = null,
     onStatementOpened: () -> Unit = {},
 ) {
@@ -116,6 +119,8 @@ fun AppRoot(
 
     var snap by remember { mutableStateOf<Snapshot?>(null) }
     var tab by remember { mutableStateOf(Tab.DAYS) }
+    // Keeps where each tab was scrolled to while a page is open over it.
+    val places = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var seenBefore by remember { mutableLongStateOf(Long.MAX_VALUE) }
     var alertAccessOff by remember { mutableStateOf(false) }
     var sensitiveBlocked by remember { mutableStateOf(false) }
@@ -150,6 +155,12 @@ fun AppRoot(
         }
         if (setup.notifications) withContext(Dispatchers.IO) { Notifier.refresh(context) }
     }
+    // The phone can skip the midnight backup (switched off, or the app was stopped): make up for it on the next open.
+    LaunchedEffect(tick) {
+        val before = AutoBackup.state(context).lastMillis
+        withContext(Dispatchers.IO) { AutoBackup.runIfDue(context, repo.store) }
+        if (AutoBackup.state(context).lastMillis != before) ctl.reload()
+    }
 
     val isNew: (Row) -> Boolean = { row ->
         row.smsId != null && seenBefore != Long.MAX_VALUE &&
@@ -165,6 +176,14 @@ fun AppRoot(
         onSmsOpened()
     }
 
+    // The Sunday notification opens the week it is about.
+    LaunchedEffect(openWeek, snap) {
+        if (!openWeek || snap == null) return@LaunchedEffect
+        ctl.sheet = null
+        ctl.page = Page.Week
+        onWeekOpened()
+    }
+
     // A statement PDF shared to Spend: read it once the app is set up.
     LaunchedEffect(sharedStatement, setup.ready) {
         val uri = sharedStatement ?: return@LaunchedEffect
@@ -175,10 +194,16 @@ fun AppRoot(
 
     androidx.activity.compose.BackHandler(enabled = ctl.page != null) { ctl.page = null }
     androidx.activity.compose.BackHandler(enabled = ctl.page == null && tab != Tab.DAYS) { tab = Tab.DAYS }
-    SpendShell(tab = tab, onTab = { tab = it; ctl.page = null }, showNav = setup.ready, snackbar = snackbar, fab = null, banner = ctl.importing?.let { { ImportBanner(it.first, it.second, it.third) } }) {
+    // Last, so back unticks before it leaves the page.
+    androidx.activity.compose.BackHandler(enabled = ctl.selection.active) { ctl.selection.clear() }
+    androidx.compose.runtime.CompositionLocalProvider(LocalSelection provides ctl.selection, LocalTagOf provides { r -> snap?.tagOf(r) }) {
+    SpendShell(tab = tab, onTab = { tab = it; ctl.page = null }, showNav = setup.ready, snackbar = snackbar, fab = null, banner = ctl.importing?.let { { ImportBanner(it.first, it.second, it.third) } },
+        bar = if (!ctl.selection.active) null else ({
+            SelectionBar(ctl.selection, onTag = { ctl.sheet = Sheet.BulkTag(ctl.selection.rows.values.toList()) }, onFile = { ctl.sheet = Sheet.BulkFile(ctl.selection.rows.values.toList()) })
+        })) {
         val s = snap
         when {
-            !setup.ready -> SetupScreen(setup, onRequestPermissions, onOpenAppSettings, onOpenBatterySettings)
+            !setup.ready -> SetupScreen(setup, onRequestPermissions, onOpenAppSettings, onOpenBatterySettings, onRestore = pickers.restoreBackup.takeIf { s?.rows?.isEmpty() == true })
             s == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Reading your bank SMS…", color = LocalTones.current.ink2)
             }
@@ -187,13 +212,15 @@ fun AppRoot(
                 targetState = tab,
                 transitionSpec = { (fadeIn(tween(220, delayMillis = 40)) + scaleIn(tween(260), initialScale = 0.985f)) togetherWith fadeOut(tween(120)) },
                 label = "tab",
-            ) { current ->
+            ) { current -> places.SaveableStateProvider(current.name) {
                 when (current) {
                     Tab.DAYS -> DaysScreen(
                         s, isNew, onRow = openRow,
                         onCash = { ctl.sheet = Sheet.Cash }, onMore = { tab = Tab.MORE }, onReview = { ctl.sheet = Sheet.Owner },
                         onSearch = { ctl.page = Page.Search },
                         onHabits = { ctl.page = Page.Habits },
+                        onLeft = { ctl.page = Page.Left },
+                        onWeek = { ctl.page = Page.Week },
                         alertAccessOff = alertAccessOff,
                         sensitiveBlocked = false, // Banner retired: Android 15 keeps bank e-mails hidden and the grant could not be made to stick; More → Alert apps still explains it.
                         onSensitive = { ctl.sheet = Sheet.AlertApps },
@@ -228,7 +255,9 @@ fun AppRoot(
                         },
                         onSalary = { ctl.page = Page.SalaryPeriod(it) },
                         onShop = { ctl.page = Page.Shop(it) },
+                        onLeft = { ctl.page = Page.Left },
                         onCards = { tab = Tab.CARDS },
+                        onLook = { ctl.page = Page.Year(it) },
                         onRow = openRow,
                     )
                     Tab.CARDS -> CardsScreen(s, isNew, onCardSettings = { ctl.sheet = Sheet.CardSettings(it) },
@@ -264,6 +293,7 @@ fun AppRoot(
                         onGroup = { ctl.sheet = Sheet.Group(it) },
                         onReviewPayees = { ctl.sheet = Sheet.PayeeReview },
                         onTheyPaid = { ctl.sheet = Sheet.TheyPaid() },
+                        onSettleUp = { ctl.sheet = Sheet.SettleUp() },
                         onSettleIOwe = { d -> ctl.act { settleIOwe(d, s.rows); "Marked paid: ${d.name}" } },
                         onDismissReview = { ctl.act { dismissPayeeReview(); "OK. Tap ✎ on any payment to change it later" } },
                     ) { ctl.page = Page.Person(it.key) }
@@ -271,11 +301,17 @@ fun AppRoot(
                         snap = s, setup = setup, isNew = isNew, onRow = openRow,
                         actions = moreActions(ctl, s, pickers, onOpenBatterySettings),
                         settings = MoreSettings(
-                            theme = theme, onTheme = onTheme, lockOn = lockOn, onLock = onLock,
+                            theme = theme, onTheme = onTheme, lockOn = lockOn, onLock = onLock, screenshotsOn = screenshotsOn, onScreenshots = onScreenshots,
                             digestOn = Digest.enabled(context),
                             onDigest = { on ->
                                 Digest.setEnabled(context, on)
                                 ctl.say(if (on) "Evening summary on: a quiet notification at 9 pm" else "Evening summary off")
+                                ctl.reload()
+                            },
+                            weekOn = Digest.weekEnabled(context),
+                            onWeek = { on ->
+                                Digest.setWeekEnabled(context, on)
+                                ctl.say(if (on) "Weekly recap on: a quiet notification on Sunday at 9 pm" else "Weekly recap notification off")
                                 ctl.reload()
                             },
                             autoBackup = AutoBackup.state(context),
@@ -292,8 +328,9 @@ fun AppRoot(
                         ),
                     )
                 }
-            }
+            } }
         }
+    }
     }
     snap?.let { SheetHost(ctl, it, pickers) }
 }
@@ -304,14 +341,20 @@ private fun PageHost(ctl: AppController, s: Snapshot, isNew: (Row) -> Boolean, o
     when (val p = ctl.page) {
         Page.Search -> SearchScreen(s, isNew, onBack = { ctl.page = null }, onRow = openRow)
         Page.Habits -> HabitsScreen(s, onBack = { ctl.page = null })
-        Page.Year -> {
+        Page.Left -> LeftScreen(s, onBack = { ctl.page = null })
+        Page.Week -> WeekScreen(s, isNew, onBack = { ctl.page = null }, onRow = openRow)
+        is Page.Year -> {
             val tones = LocalTones.current
-            YearScreen(s, onBack = { ctl.page = null }, onShare = { runCatching { shareYear(ctl.context, s, tones) }.onFailure { ctl.say("Couldn't share: ${it.message}") } })
+            YearPages(
+                s, p.at, isNew, onRow = openRow, onLeave = { ctl.page = null },
+                onShare = { year -> runCatching { shareYear(ctl.context, s, tones, year) }.onFailure { ctl.say("Couldn't share: ${it.message}") } },
+            )
         }
         Page.Sources -> SourcesScreen(s, onBack = { ctl.page = null }, onSource = { ctl.sheet = Sheet.SourceSettings(it) })
         Page.Trips -> TripsScreen(
             s, isNew, onBack = { ctl.page = null }, onNew = { ctl.sheet = Sheet.NewTrip },
             onDelete = { trip -> ctl.act { store.deleteTrip(trip.id); "Deleted ${trip.name}" } }, onRow = openRow,
+            onAdd = { ctl.sheet = Sheet.TripAdd(it) },
         )
         is Page.Shop -> ShopScreen(s, p.key, isNew, onBack = { ctl.page = null }, onRow = openRow)
         is Page.SalaryPeriod -> SalaryPeriodScreen(s, p.start, isNew, onBack = { ctl.page = null }, onRow = openRow)
@@ -321,6 +364,7 @@ private fun PageHost(ctl: AppController, s: Snapshot, isNew: (Row) -> Boolean, o
             else PersonScreen(
                 snap = s, person = person, onBack = { ctl.page = null }, onRow = openRow,
                 onTheyPaid = { ctl.sheet = Sheet.TheyPaid(person.key) },
+                onSettleUp = { ctl.sheet = Sheet.SettleUp(person.key) },
                 onMarkShop = { who ->
                     ctl.page = null
                     ctl.act {
@@ -354,25 +398,17 @@ private fun moreActions(ctl: AppController, s: Snapshot, pickers: Pickers, onBat
     sources = { ctl.page = Page.Sources },
     alertApps = { ctl.sheet = Sheet.AlertApps },
     imports = { ctl.sheet = Sheet.Imports },
-    debugBundle = {
-        ctl.act(closeSheet = false) {
-            val zip = com.girish.expensetracker.data.DebugBundle.build(ctl.context, store)
-            val saved = com.girish.expensetracker.data.DebugBundle.saveToDownloads(ctl.context, zip)
-            withContext(Dispatchers.Main) { com.girish.expensetracker.data.DebugBundle.share(ctl.context, zip) }
-            if (saved) "Saved ${zip.name} to Downloads" else null
-        }
-    },
+    debugBundle = { ctl.sheet = Sheet.DebugBundle },
     exportCsv = { ctl.act(closeSheet = false) { runCatching { "Saved to " + CsvExport.export(ctl.context, s) }.getOrElse { "Couldn't save the CSV: ${it.message}" } } },
     budgets = { ctl.sheet = Sheet.Budgets },
     trips = { ctl.page = Page.Trips },
-    backup = { ctl.sheet = Sheet.Password(Sheet.Password.Purpose.SAVE) },
-    restore = { ctl.sheet = Sheet.Password(Sheet.Password.Purpose.RESTORE) },
-    autoBackup = { ctl.sheet = if (AutoBackup.state(ctl.context).on) Sheet.AutoBackup else Sheet.Password(Sheet.Password.Purpose.AUTO) },
+    restore = pickers.restoreBackup,
+    autoBackup = { ctl.sheet = Sheet.AutoBackup },
     track = { src -> ctl.act { store.track(src); "Now tracking ${sourceLabel(src)}" } },
     teach = { sms -> ctl.sheet = Sheet.Teach(sms) },
     battery = onBattery,
     streak = { ctl.sheet = Sheet.Streak },
-    year = { ctl.page = Page.Year },
+    year = { ctl.page = Page.Year() },
     editCardGroup = { h -> ctl.sheet = Sheet.CardSettings(h) },
     askCardGroupsAgain = { bank -> ctl.act(undo = { declineCardGroup(bank) }) { allowCardGroupSuggestion(bank); "Grouping suggestion for $bank is back on the Cards tab" } },
 )

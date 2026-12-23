@@ -55,25 +55,19 @@ internal fun AlertAppsSheet(apps: List<Repo.AlertApp>, accessOn: Boolean, onDism
     ModalBottomSheet(onDismissRequest = { onSave(list.toList()); onDismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Alert apps", style = MaterialTheme.typography.headlineSmall, color = t.ink)
-            Text("Bank alerts that never come as SMS (Truecaller chats, RCS, bank emails) are read from these apps' notifications. Nothing leaves the phone.",
+            Text("Reads bank alerts that never come as SMS, from these apps' notifications.",
                 style = MaterialTheme.typography.bodySmall, color = t.ink2)
             ListRow(
-                "Notification access", if (accessOn) "On" else "Off · alerts from these apps are missed",
+                "Notification access", if (accessOn) "On" else "Off",
                 trailing = { TextButton(onClick = { openNotificationAccess(context) }) { Text(if (accessOn) "Settings" else "Turn on", color = t.accent) } },
             )
             val hiddenAt = remember { runCatching { (context.applicationContext as com.girish.expensetracker.SpendApp).repo.store.setting(com.girish.expensetracker.data.KEY_SENSITIVE_HIDDEN_AT)?.toLongOrNull() }.getOrNull() }
             val granted = remember { sensitiveAlertsGranted(context) }
             val hiddenDay = hiddenAt?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm")) }
-            ListRow(
-                "Sensitive alerts",
-                when {
-                    hiddenDay == null -> if (granted) "Allowed" else "No alert hidden by Android so far"
-                    granted -> "Allowed · last hidden $hiddenDay (should stop now)"
-                    else -> "Blocked · Android hid an alert's text on $hiddenDay"
-                },
-            )
-            if (!granted) androidx.compose.foundation.text.selection.SelectionContainer {
-                Text("Android hides some bank alerts (often Gmail) from other apps. To allow Spend, run once over wireless debugging:\ncmd appops set --user 0 com.girish.expensetracker RECEIVE_SENSITIVE_NOTIFICATIONS allow",
+            // Only once Android really hid one: until then there is nothing to do here.
+            if (hiddenDay != null && !granted) ListRow("Sensitive alerts", "Hidden by Android on $hiddenDay")
+            if (hiddenDay != null && !granted) androidx.compose.foundation.text.selection.SelectionContainer {
+                Text("To allow them, run once over wireless debugging:\ncmd appops set --user 0 com.girish.expensetracker RECEIVE_SENSITIVE_NOTIFICATIONS allow",
                     style = MaterialTheme.typography.bodySmall, color = t.ink2)
             }
             // Health: when the listener last connected or was dropped, and the last alert read from each app.
@@ -83,10 +77,7 @@ internal fun AlertAppsSheet(apps: List<Repo.AlertApp>, accessOn: Boolean, onDism
             fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).format(fmt)
             val up = remember { at(com.girish.expensetracker.data.KEY_LISTENER_UP) }
             val down = remember { at(com.girish.expensetracker.data.KEY_LISTENER_DOWN) }
-            if (accessOn && (up != null || down != null)) ListRow(
-                "Listener",
-                if (down != null && (up == null || down > up)) "Dropped by Android on ${day(down)} · reopen Spend or toggle access" else "Connected since ${day(up!!)}",
-            )
+            if (accessOn && down != null && (up == null || down > up)) ListRow("Android stopped reading alerts", "Since ${day(down)} · turn access off and on", lines = 2)
             Hairline()
             list.forEachIndexed { i, a ->
                 val last = remember(a.pkg) { at(com.girish.expensetracker.data.KEY_LAST_ALERT + a.pkg) }

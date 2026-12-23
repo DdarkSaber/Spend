@@ -4,7 +4,7 @@ import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocalFireDepartment
@@ -30,8 +30,8 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Screenshot
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Icon
@@ -50,15 +50,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.Kind
 import com.girish.expensetracker.core.Source
 import com.girish.expensetracker.data.AutoBackup
+import com.girish.expensetracker.data.PhoneBackup
 import com.girish.expensetracker.data.Row
 import com.girish.expensetracker.data.Snapshot
 import com.girish.expensetracker.data.UnparsedSms
-import java.time.Instant
-import java.time.ZoneId
 
 /** Everything the More screen can trigger. Kept together so the screen only lays out rows. */
 internal class MoreActions(
@@ -71,7 +72,6 @@ internal class MoreActions(
     val exportCsv: () -> Unit,
     val budgets: () -> Unit,
     val trips: () -> Unit,
-    val backup: () -> Unit,
     val restore: () -> Unit,
     val autoBackup: () -> Unit,
     val track: (Source) -> Unit,
@@ -100,9 +100,13 @@ internal class MoreSettings(
     val digestOn: Boolean,
     val onDigest: (Boolean) -> Unit,
     val autoBackup: AutoBackup.State,
+    val weekOn: Boolean = true,
+    val onWeek: (Boolean) -> Unit = {},
     val alerts: String = "",
     val auditOn: Boolean = false,
     val onAudit: (Boolean) -> Unit = {},
+    val screenshotsOn: Boolean = false,
+    val onScreenshots: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -117,15 +121,15 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
 
         item {
             Section("Your money") {
-                Action(Icons.Outlined.CreditCard, "Accounts, name & salary day", "What the app learned from your SMS", actions.reviewSetup)
+                Action(Icons.Outlined.CreditCard, "Accounts, name & salary day", "Found in your SMS", actions.reviewSetup)
                 Hairline()
-                Action(Icons.Outlined.AccountBalance, "Cards and accounts", "Active, past and ignored · add-on and debit cards", actions.sources)
+                Action(Icons.Outlined.AccountBalance, "Cards and accounts", "Active, past and ignored", actions.sources)
                 Hairline()
-                Action(Icons.Outlined.Contacts, "Match with contacts", "People under your contacts' saved names · matched on the phone", actions.matchContacts)
+                Action(Icons.Outlined.Contacts, "Match with contacts", "Use the names you saved", actions.matchContacts)
                 Hairline()
-                Action(Icons.Outlined.Savings, "Budgets", "Monthly and per category, with alerts", actions.budgets)
+                Action(Icons.Outlined.Savings, "Budgets", "Monthly and per category", actions.budgets)
                 Hairline()
-                Action(Icons.Outlined.Flight, "Trips", if (snap.trips.isEmpty()) "Spend for a trip, apart from normal months" else count(snap.trips.size, "trip"), actions.trips)
+                Action(Icons.Outlined.Flight, "Trips", (snap.trips.size + snap.tagTrips.size).let { if (it == 0) "Spend for a trip, apart from normal months" else count(it, "trip") }, actions.trips)
                 Hairline()
                 Action(Icons.Outlined.Payments, "Add a cash spend", "For a payment that sends no SMS", actions.addCash)
             }
@@ -134,21 +138,25 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
         item {
             Section("Safety") {
                 Toggle(Icons.Outlined.Lock, "App lock", "Fingerprint, face or PIN", settings.lockOn, settings.onLock)
+                if (settings.lockOn) {
+                    Hairline()
+                    Toggle(Icons.Outlined.Screenshot, "Allow screenshots", "And screen recording", settings.screenshotsOn, settings.onScreenshots)
+                }
                 Hairline()
                 val auto = settings.autoBackup
+                val phone = PhoneBackup.state(androidx.compose.ui.platform.LocalContext.current)
                 Action(
                     Icons.Outlined.CloudUpload, "Automatic backup",
                     when {
-                        !auto.on -> "Weekly to Google Drive or a folder"
-                        auto.lastError != null -> "Last attempt failed: tap to check"
-                        auto.lastMillis > 0 -> "Weekly · last ${Instant.ofEpochMilli(auto.lastMillis).atZone(ZoneId.systemDefault()).toLocalDate().format(dayMonth)}"
-                        else -> "Weekly"
+                        phone.stuck -> "Not saving: tap to see why"
+                        auto.on && auto.lastError != null -> "File copy failed: tap to check"
+                        phone.on -> "In your phone's Google backup"
+                        auto.on -> "Every night, to a file"
+                        else -> "Off"
                     },
                     actions.autoBackup,
-                    trailing = if (auto.on) ({ Tag(if (auto.lastError != null) "failed" else "on") }) else null,
+                    trailing = if (phone.on || auto.on) ({ Tag(if (phone.stuck || auto.lastError != null) "check" else "on") }) else null,
                 )
-                Hairline()
-                Action(Icons.Outlined.Save, "Back up now", "Encrypted file, saved where you choose", actions.backup)
                 Hairline()
                 Action(Icons.Outlined.Restore, "Restore a backup", "Replaces what's in the app now", actions.restore)
             }
@@ -162,7 +170,7 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
                     actions.streak,
                 )
                 Hairline()
-                Action(Icons.Outlined.EmojiEvents, "Your year", "Last 12 months in one page, shareable", actions.year)
+                Action(Icons.Outlined.EmojiEvents, "Your year", "Every year in one page", actions.year)
             }
         }
 
@@ -170,26 +178,28 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
             Section("Alerts from other apps") {
                 Action(Icons.Outlined.NotificationsActive, "Alert apps", settings.alerts, actions.alertApps)
                 Hairline()
-                Toggle(Icons.Outlined.ReceiptLong, "Audit log", "Records every alert for the validation week", settings.auditOn, settings.onAudit)
+                Toggle(Icons.AutoMirrored.Outlined.ReceiptLong, "Audit log", "For bug reports", settings.auditOn, settings.onAudit)
                 Hairline()
-                Action(Icons.Outlined.BugReport, "Export debug bundle", "Audit log + database, to share yourself", actions.debugBundle)
+                Action(Icons.Outlined.BugReport, "Export debug bundle", "For bug reports · not encrypted", actions.debugBundle)
                 if (actions.transferCount > 0) {
                     Hairline()
-                    Action(Icons.Outlined.AccountBalance, "Transfers found", "${actions.transferCount} paired between your accounts · tap to check", actions.transfers)
+                    Action(Icons.Outlined.AccountBalance, "Transfers found", "${actions.transferCount} between your accounts", actions.transfers)
                 }
                 if (actions.hiddenCount > 0) {
                     Hairline()
-                    Action(Icons.Outlined.BugReport, "Hidden payments", "${actions.hiddenCount} marked not a spend · tap to restore", actions.hidden)
+                    Action(Icons.Outlined.BugReport, "Hidden payments", "${actions.hiddenCount} marked not a spend", actions.hidden)
                 }
             }
         }
 
         item {
             Section("Notifications") {
-                Toggle(Icons.Outlined.NotificationsNone, "Evening summary", "Quiet 9 pm notification, no sound", settings.digestOn, settings.onDigest)
+                Toggle(Icons.Outlined.NotificationsNone, "Evening summary", "Quiet, at 9 pm", settings.digestOn, settings.onDigest)
+                Hairline()
+                Toggle(Icons.Outlined.NotificationsNone, "Weekly recap", "Quiet, on Sunday at 9 pm", settings.weekOn, settings.onWeek)
                 if (!setup.batteryUnrestricted) {
                     Hairline()
-                    Action(Icons.Outlined.Bolt, "Allow running in background", "Keeps the notification from being cleared", actions.battery)
+                    Action(Icons.Outlined.Bolt, "Allow running in background", "Keeps the notification on", actions.battery)
                 }
             }
         }
@@ -200,11 +210,11 @@ internal fun MoreScreen(snap: Snapshot, setup: Setup, isNew: (Row) -> Boolean, o
                 Hairline()
                 Action(Icons.Outlined.History, "Import history file", "One-time history export (.jsonl)", actions.importHistory)
                 Hairline()
-                Action(Icons.Outlined.UploadFile, "Import bank statement", "PDF or CSV: fills in what alerts missed", actions.importStatement)
+                Action(Icons.Outlined.UploadFile, "Import bank statement", "PDF or CSV", actions.importStatement)
                 Hairline()
-                Action(Icons.Outlined.History, "Imported statements", "See each import, remove a wrong one", actions.imports)
+                Action(Icons.Outlined.History, "Imported statements", "Check or remove one", actions.imports)
                 Hairline()
-                Action(Icons.Outlined.FileDownload, "Export CSV", "Saves to Download/Spend", actions.exportCsv)
+                Action(Icons.Outlined.FileDownload, "Export CSV", "To Downloads · not encrypted", actions.exportCsv)
             }
         }
 
@@ -291,13 +301,21 @@ private fun Action(icon: ImageVector, title: String, sub: String, onClick: () ->
     ListRow(title, sub, leading = { IconTile(icon) }, trailing = trailing?.let { content -> { content() } }, onClick = onClick)
 }
 
+/** Named after its row, so a screen reader says what it switches. */
+@Composable
+internal fun SpendSwitch(on: Boolean, name: String, onChange: (Boolean) -> Unit) {
+    val t = LocalTones.current
+    Switch(on, onChange, Modifier.semantics { contentDescription = name },
+        colors = SwitchDefaults.colors(checkedTrackColor = t.accent, checkedThumbColor = Color.White, uncheckedTrackColor = t.section, uncheckedBorderColor = t.edge))
+}
+
 @Composable
 private fun Toggle(icon: ImageVector, title: String, sub: String, on: Boolean, onChange: (Boolean) -> Unit) {
     val t = LocalTones.current
     ListRow(
         title, sub, leading = { IconTile(icon) },
         trailing = {
-            Switch(on, onChange, colors = SwitchDefaults.colors(checkedTrackColor = t.accent, checkedThumbColor = Color.White, uncheckedTrackColor = t.section, uncheckedBorderColor = t.edge))
+            SpendSwitch(on, title, onChange)
         },
         onClick = { onChange(!on) },
     )

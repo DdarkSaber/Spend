@@ -273,7 +273,7 @@ object Credit {
         // A statement that is newer than the latest available-limit SMS is the better anchor (self-heal on a new statement).
         val statementNewer = stmt?.totalDuePaise != null && (latestSeen == null || !stmt.statementDate.isBefore(latestSeen.at.toLocalDate()))
         var outstanding = when {
-            statementNewer -> stmt!!.totalDuePaise!! + mine.filter { it.day > stmt.statementDate }.sumOf(::owed) -
+            statementNewer -> stmt.totalDuePaise + mine.filter { it.day > stmt.statementDate }.sumOf(::owed) -
                 paidAfter { it.day > stmt.statementDate }
             // The bank told us the available limit more recently; add what happened after that SMS.
             limit != null && latestSeen != null -> limit - latestSeen.availablePaise + mine.filter { it.receivedAt > latestSeen.at }.sumOf(::owed) -

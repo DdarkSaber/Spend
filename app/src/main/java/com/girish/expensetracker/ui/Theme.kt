@@ -56,6 +56,10 @@ data class Tones(
     val accentSoft: Color,
     val good: Color,        // money coming back (paybacks, refunds)
     val warn: Color,        // rose: spending faster than usual
+    val near: Color,        // the mint's orange sister: close to the day's amount
+    val over: Color,        // and its light red one: past it
+    val nearInk: Color,     // the same two for text and thin lines, dark enough to read on white
+    val overInk: Color,
 )
 
 private val DarkTones = Tones(
@@ -66,12 +70,16 @@ private val DarkTones = Tones(
     hairline = Color(0x1AFFFFFF),
     edge = Color(0xFF3A4044),
     ink = Color(0xFFF3F6F5),
-    ink2 = Color(0xFF8D9694),
-    ink3 = Color(0xFF8A9391),
+    ink2 = Color(0xFFB4BDBA),
+    ink3 = Color(0xFFA0AAA7),
     accent = Color(0xFF45E3BE),
     accentSoft = Color(0x2945E3BE),
     good = Color(0xFF45E3BE),
     warn = Color(0xFFF0567F),
+    near = Color(0xFFFFB968),
+    over = Color(0xFFFF9490),
+    nearInk = Color(0xFFFFB968),
+    overInk = Color(0xFFFF9490),
 )
 
 private val LightTones = DarkTones.copy(
@@ -88,6 +96,10 @@ private val LightTones = DarkTones.copy(
     accentSoft = Color(0x1F0E9C7E),
     good = Color(0xFF0E9C7E),
     warn = Color(0xFFC92E59),
+    near = Color(0xFFEFA04A),
+    over = Color(0xFFF08A86),
+    nearInk = Color(0xFFA85A08),
+    overInk = Color(0xFFC23B3B),
 )
 
 val LocalTones = staticCompositionLocalOf { DarkTones }
@@ -120,6 +132,15 @@ private fun scheme(t: Tones, dark: Boolean) = (if (dark) darkColorScheme() else 
     error = Color(0xFFFF6B6B),
 )
 
+/** Mint blending into soft orange and then soft red as [heat] goes from 0 to 1 (see core/Heat). */
+fun Tones.mood(heat: Float): Color = blend(heat, near, over)
+
+/** The same for text and thin lines. */
+fun Tones.moodInk(heat: Float): Color = blend(heat, nearInk, overInk)
+
+private fun Tones.blend(heat: Float, mid: Color, end: Color): Color =
+    if (heat <= 0.5f) androidx.compose.ui.graphics.lerp(accent, mid, (heat * 2).coerceAtLeast(0f)) else androidx.compose.ui.graphics.lerp(mid, end, (heat * 2 - 1).coerceAtMost(1f))
+
 /** Type scale: Inter, tracking tightening with size (display reads compressed). */
 private fun t(size: Int, weight: Int, line: Float, track: Double) =
     TextStyle(fontFamily = Inter, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * line).sp, letterSpacing = track.em)
@@ -138,15 +159,15 @@ private val SpendType = Typography(
     bodyMedium = t(15, 400, 1.5f, -0.004),
     bodySmall = t(14, 400, 1.45f, 0.0),
     labelLarge = t(15, 500, 1.3f, -0.004),
-    labelMedium = t(13, 500, 1.3f, 0.0),
-    labelSmall = t(12, 500, 1.3f, 0.01),
+    labelMedium = t(14, 500, 1.3f, 0.0),
+    labelSmall = t(13, 500, 1.3f, 0.01),
 )
 
 /** Amounts: Inter with tabular figures so rupee columns align. */
 val AmountStyle = TextStyle(fontFamily = Inter, fontWeight = FontWeight(600), fontSize = 17.sp, letterSpacing = (-0.01).em, fontFeatureSettings = "tnum")
 
 /** Data labels (dates, codes, axis ticks): mono, small, open tracking. Never used as a kicker above headings. */
-val DataLabel = TextStyle(fontFamily = Mono, fontWeight = FontWeight(400), fontSize = 12.sp, letterSpacing = 0.06.em)
+val DataLabel = TextStyle(fontFamily = Mono, fontWeight = FontWeight(400), fontSize = 13.sp, letterSpacing = 0.03.em)
 
 /**
  * Category colours: eight hues validated (dataviz validator) for colour-blind and normal-vision separation and
@@ -166,16 +187,32 @@ val OtherPaint = Color(0xFF5E5E5E)
 
 private val categoryPaint = mapOf(
     "Food" to Orange,
-    "Groceries" to Aqua, "Household" to Aqua,
+    "Groceries" to Aqua, "Household" to Aqua, "Medical" to Aqua, "Health" to Aqua,
     "Transport" to Blue, "Travel" to Blue,
-    "Fuel" to Yellow, "Vehicle" to Yellow, "Cash" to Yellow,
+    "Fuel" to Yellow, "Vehicle" to Yellow, "Cash" to Yellow, "Entertainment" to Yellow,
     "People" to Magenta, "Gifts" to Magenta,
     "Investment" to Green,
-    "Shopping" to Violet, "Personal care" to Violet, "Medical" to Violet, "Health" to Violet,
-    "Bills" to Red, "Bills & EMI" to Red, "Rent" to Red, "Subscriptions" to Red, "Entertainment" to Red, "Education" to Red,
+    "Shopping" to Violet, "Personal care" to Violet,
+    "Bills" to Red, "Bills & EMI" to Red, "Rent" to Red, "Subscriptions" to Red, "Education" to Red,
 )
 
 fun paintFor(category: String): Color = categoryPaint[category] ?: OtherPaint
+
+/**
+ * Colours for categories drawn together in one chart, biggest first: each keeps its own colour unless a bigger one
+ * already has it, then it takes the next free one, so two pieces never look the same. Lists beside a chart use this too.
+ */
+fun chartPaints(categories: List<String>): Map<String, Color> {
+    val out = linkedMapOf<String, Color>()
+    for (c in categories) {
+        val own = if (c == "Other" || c == "Others") OtherPaint else paintFor(c)
+        out[c] = if (own == OtherPaint && c in listOf("Other", "Others")) own
+            else if (own != OtherPaint && own !in out.values) own
+            else listOf(Orange, Violet, Aqua, Yellow, Red, Blue, Magenta, Green).firstOrNull { it !in out.values && categories.none { o -> o !in out && o != c && paintFor(o) == it } }
+                ?: listOf(Orange, Violet, Aqua, Yellow, Red, Blue, Magenta, Green).firstOrNull { it !in out.values } ?: own
+    }
+    return out
+}
 
 /** Dark by default (the user's preference); light stays available for previews and a future setting. */
 @Composable

@@ -44,13 +44,15 @@ internal fun TheyPaidSheet(
     people: List<Person>,
     preset: Person?,
     onDismiss: () -> Unit,
-    onSave: (day: LocalDate, paise: Long, name: String, label: String?, category: String, note: String) -> Unit,
+    tagsFor: (LocalDate) -> List<String> = { emptyList() },
+    onSave: (day: LocalDate, paise: Long, name: String, label: String?, category: String, note: String, tag: String) -> Unit,
 ) {
     val t = LocalTones.current
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Food") }
-    var yesterday by remember { mutableStateOf(false) }
+    var day by remember { mutableStateOf(LocalDate.now()) }
+    var tag by remember { mutableStateOf("") }
     var picked by remember { mutableStateOf(preset) }
     var typed by remember { mutableStateOf("") }
     val paise = amount.toBigDecimalOrNull()?.movePointRight(2)?.toLong()
@@ -85,16 +87,17 @@ internal fun TheyPaidSheet(
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("What for (optional)") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(), colors = oweFieldColors(), shape = RoundedCornerShape(10.dp))
             }
-            item { Segmented(listOf("Today", "Yesterday"), if (yesterday) 1 else 0, { yesterday = it == 1 }) }
+            item { DayField(day) { day = it } }
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CATEGORIES.forEach { c -> FilterChip(category == c, { category = c }, { Text(c) }, colors = chipColors(), border = chipBorder(category == c)) }
                 }
             }
+            item { TagPicker(tagsFor(day), tag) { tag = it } }
             item {
                 PrimaryButton(
                     if (name.isBlank()) "Add" else "Add · you owe $name",
-                    { onSave(LocalDate.now().minusDays(if (yesterday) 1 else 0), paise!!, name, picked?.labels?.firstOrNull(), category, note.trim()) },
+                    { onSave(day, paise!!, name, picked?.labels?.firstOrNull(), category, note.trim(), tag) },
                     enabled = paise != null && paise > 0 && name.isNotBlank(),
                 )
             }
@@ -118,7 +121,7 @@ internal fun NameDebitSheet(row: Row, people: List<Person>, named: Boolean, onDi
             item {
                 Text("Who was it to?", style = MaterialTheme.typography.headlineSmall, color = t.ink)
                 Text(
-                    "${rupeesExact(row.txn.amountPaise)} from ${row.txn.parsed.source.bank} ${row.txn.parsed.source.last4}. Type a name or pick someone; then file it as Family, Lent, your own account or anything else.",
+                    "${rupeesExact(row.txn.amountPaise)} from ${row.txn.parsed.source.bank} ${row.txn.parsed.source.last4}. Type a name or pick someone.",
                     style = MaterialTheme.typography.bodyMedium, color = t.ink2,
                 )
             }

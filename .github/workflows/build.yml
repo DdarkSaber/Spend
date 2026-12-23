@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, "v1.*"]
+    branches: [main, "v*"]
     tags: ["v*"]
   pull_request:
 
@@ -25,6 +25,9 @@ jobs:
 
       - name: Unit tests
         run: ./gradlew testDebugUnitTest
+
+      - name: Lint
+        run: ./gradlew lintDebug
 
       - name: Debug APK
         run: ./gradlew assembleDebug
@@ -57,8 +60,12 @@ jobs:
           retention-days: 90
 
       # A pushed tag (v1.2.0) also publishes a GitHub Release with the signed APK attached.
+      - name: Name the APK after its version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.release.outputs.signed == 'true' }}
+        run: cp app/build/outputs/apk/release/app-release.apk "Spend-${GITHUB_REF_NAME}.apk"
+
       - name: Publish release on tag
         if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.release.outputs.signed == 'true' }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: app/build/outputs/apk/release/app-release.apk
+          files: Spend-${{ github.ref_name }}.apk

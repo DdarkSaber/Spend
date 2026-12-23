@@ -90,3 +90,36 @@ internal fun DayGridDialog(selected: Int?, onDismiss: () -> Unit, onClear: (() -
         dismissButton = onClear?.let { { TextButton(onClick = it) { Text("Clear", color = t.ink2) } } },
     )
 }
+
+/** Which day something happened: today, yesterday, or any earlier day from a calendar. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun DayField(day: java.time.LocalDate, onDay: (java.time.LocalDate) -> Unit) {
+    val t = LocalTones.current
+    val today = java.time.LocalDate.now()
+    var open by remember { mutableStateOf(false) }
+    val at = when (day) { today -> 0; today.minusDays(1) -> 1; else -> 2 }
+    Segmented(listOf("Today", "Yesterday", if (at == 2) day.format(dayMonth) else "Other day"), at, { i ->
+        when (i) { 0 -> onDay(today); 1 -> onDay(today.minusDays(1)); else -> open = true }
+    })
+    if (open) {
+        val utc = java.time.ZoneOffset.UTC
+        val last = today.atStartOfDay(utc).toInstant().toEpochMilli()
+        val state = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = day.atStartOfDay(utc).toInstant().toEpochMilli(),
+            selectableDates = object : androidx.compose.material3.SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= last
+            },
+        )
+        androidx.compose.material3.DatePickerDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { onDay(java.time.Instant.ofEpochMilli(it).atZone(utc).toLocalDate()) }
+                    open = false
+                }) { Text("OK", color = t.accent) }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel", color = t.ink2) } },
+        ) { androidx.compose.material3.DatePicker(state) }
+    }
+}

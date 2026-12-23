@@ -31,3 +31,7 @@ PRODUCT.md
 
 # private working notes (real amounts)
 notes/
+
+# Java crash logs (they name the PC and its folders)
+hs_err_pid*.log
+replay_pid*.log

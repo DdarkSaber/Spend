@@ -1,0 +1,39 @@
+package com.girish.expensetracker.data
+
+import com.girish.expensetracker.core.Source
+import com.girish.expensetracker.core.SourceMeta
+import com.girish.expensetracker.core.SourceOwner
+import com.girish.expensetracker.core.SourceStatus
+import com.girish.expensetracker.core.SourceType
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.time.LocalDate
+
+class SourceSnapshotTest {
+
+    private val today = LocalDate.of(2026, 11, 8)
+    private fun card(d: String) = Source("SBI", d, SourceType.CARD)
+
+    @Test fun cardHealthCoversActiveOwnCreditCardsOnly() {
+        val hdfcDebit = Source("HDFC", "7788", SourceType.CARD)
+        val hdfcAc = Source("HDFC", "7712", SourceType.ACCOUNT)
+        val tracked = setOf(card("7001"), card("4321"), card("6543"), card("9000"), card("9001"), hdfcDebit, hdfcAc)
+        val snap = Snapshot(
+            rows = emptyList(), unparsed = emptyList(), newSources = emptyList(), today = today,
+            owner = Owner("confirmed", "Me", 28, tracked),
+            sourceMeta = mapOf(
+                card("7001") to SourceMeta(card("7001"), owner = SourceOwner.ADDON_PAID_BY_OTHER, label = "father"),
+                hdfcDebit to SourceMeta(hdfcDebit, linkedTo = hdfcAc),
+                card("9001") to SourceMeta(card("9001"), status = SourceStatus.ACTIVE),
+            ),
+            lastActivity = mapOf(
+                card("7001") to today, card("4321") to today, card("6543") to today.minusDays(120),
+                card("9000") to today.minusDays(400), hdfcDebit to today,
+            ),
+        )
+        // 7001 add-on, 7788 a linked debit card, 9000 past; 9001 kept active by the owner despite no activity.
+        assertEquals(listOf("4321", "6543", "9001"), snap.trackedCards.map { it.last4 })
+        assertEquals(SourceStatus.PAST, snap.statusOf(card("9000")))
+        assertEquals(SourceStatus.ACTIVE, snap.statusOf(card("7001")))
+    }
+}

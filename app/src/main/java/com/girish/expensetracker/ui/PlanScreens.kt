@@ -69,7 +69,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.girish.expensetracker.core.BudgetLine
@@ -119,18 +118,18 @@ internal fun CardHealthPanel(h: CardHealth, onEdit: () -> Unit, onMarkPaid: ((Bo
         if (u == null || h.limitPaise == null) {
             Text("${rupees(h.outstandingPaise)} outstanding${if (h.balanceEstimated) " (estimated)" else ""}.", style = AmountStyle, color = t.ink)
             Text(
-                "Set this card's credit limit to see how much of it you're using. Banks report the balance on the statement date, and under 30% of the limit keeps your credit score healthy.",
+                "Set the limit to see how much is used.",
                 style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(top = 6.dp),
             )
             TextButton(onClick = onEdit, contentPadding = PaddingValues(0.dp)) { Text("Set limit", color = t.accent) }
         } else {
             val pct = (u * 100).toInt()
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("$pct%", style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight(700)), color = if (u >= Credit.HEALTHY) t.warn else t.ink)
+                Text("$pct%", style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight(700)), color = if (u >= Credit.HEALTHY) t.overInk else t.ink)
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "used · ${rupees(h.outstandingPaise)} of ${rupees(h.limitPaise)}" +
-                        (if (h.limitEstimated) " (est. limit)" else "") + (if (h.balanceEstimated) " · estimated" else ""),
+                        (if (h.limitEstimated || h.balanceEstimated) " (estimated)" else ""),
                     style = MaterialTheme.typography.bodySmall, color = t.ink2, modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
@@ -140,10 +139,10 @@ internal fun CardHealthPanel(h: CardHealth, onEdit: () -> Unit, onMarkPaid: ((Bo
             val by = h.nextStatement?.let { " before ${it.format(dm)}" }.orEmpty()
             val advice = when {
                 u >= Credit.HEALTHY -> "Pay ${rupees(h.payToReach(Credit.HEALTHY))}$by so the bank reports under 30%. ${rupees(h.payToReach(Credit.BEST))} gets it under 10%."
-                u >= Credit.BEST -> "Healthy. Paying ${rupees(h.payToReach(Credit.BEST))}$by gets it under 10%, the best band for your score."
-                else -> "Under 10%: the best band for your credit score."
+                u >= Credit.BEST -> "Healthy. ${rupees(h.payToReach(Credit.BEST))}$by gets it under 10%."
+                else -> "Best for your credit score."
             }
-            Text(advice, style = MaterialTheme.typography.bodyMedium, color = if (u >= Credit.HEALTHY) t.warn else t.ink2)
+            Text(advice, style = MaterialTheme.typography.bodyMedium, color = if (u >= Credit.HEALTHY) t.overInk else t.ink2)
         }
         if (h.isGroup) GroupMembers(h)
         h.statement?.let { s ->
@@ -216,7 +215,7 @@ private fun GroupMembers(h: CardHealth) {
                     Text("Card ${m.card.last4}", style = MaterialTheme.typography.bodyMedium, color = t.ink, modifier = Modifier.weight(1f))
                     val mu = m.utilization
                     if (mu != null) {
-                        Text("${(mu * 100).toInt()}%", style = AmountStyle, color = if (!h.sharedLimit && mu >= Credit.HEALTHY) t.warn else t.ink)
+                        Text("${(mu * 100).toInt()}%", style = AmountStyle, color = if (!h.sharedLimit && mu >= Credit.HEALTHY) t.overInk else t.ink)
                         Spacer(Modifier.width(12.dp))
                     }
                     Text(rupees(m.outstandingPaise), style = MaterialTheme.typography.bodySmall, color = t.ink2)
@@ -245,7 +244,7 @@ internal fun CardGroupSuggestions(
     Panel(padding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp)) {
         PanelHeader("Cards on one statement?", "suggestion")
         Text(
-            "Group cards that share a limit (an add-on card, or two cards on one account) to see the real usage once.",
+            "Group cards that share one limit.",
             style = MaterialTheme.typography.bodySmall, color = t.ink2,
         )
         suggestions.forEach { g ->
@@ -281,7 +280,7 @@ internal fun WhichCardPanel(rows: List<Row>, cardsOf: (String) -> List<Source>, 
     Panel {
         PanelHeader("Which card was it?", "${rows.size} to sort")
         Text(
-            "These SMS didn't say which card. Until you pick one, they stay under “not assigned”.",
+            "The SMS didn't say.",
             style = MaterialTheme.typography.bodySmall, color = t.ink2,
         )
         (if (all) rows else rows.take(3)).forEach { r ->
@@ -335,7 +334,7 @@ private fun UtilisationBar(u: Double) {
         val r = CornerRadius(size.height / 2)
         drawRoundRect(t.raised, cornerRadius = r)
         val w = (size.width * u.coerceIn(0.0, 1.0)).toFloat()
-        if (w > 0) drawRoundRect(if (u >= Credit.HEALTHY) t.warn else t.accent, size = Size(w, size.height), cornerRadius = r)
+        if (w > 0) drawRoundRect(if (u >= Credit.HEALTHY) t.over else t.accent, size = Size(w, size.height), cornerRadius = r)
         listOf(Credit.BEST, Credit.HEALTHY).forEach { mark ->
             val x = (size.width * mark).toFloat()
             drawLine(t.ink2, Offset(x, -2f), Offset(x, size.height + 2f), strokeWidth = 2f)
@@ -445,7 +444,7 @@ internal fun CardSettingsSheet(
             }
             DayOfMonthField(
                 "Statement day", day, { day = it },
-                "Pick the day your statement is made, e.g. 12 = the 12th of every month. The bank reports your balance to the credit bureaus then.",
+                "The day your statement is made, e.g. 12 = the 12th of every month.",
             )
             PrimaryButton(
                 if (h.isGroup && !grouping) "Ungroup" else "Save",
@@ -477,7 +476,7 @@ internal fun BudgetPanel(lines: List<BudgetLine>, onEdit: () -> Unit) {
             RoundIcon(Icons.Outlined.Edit, "Edit budgets", onEdit, size = 34.dp)
         }
         if (lines.isEmpty()) {
-            Text("Set a monthly budget, overall or per category. You get a notification at 80%, at 100%, and when you're spending faster than the budget allows.",
+            Text("Monthly, overall or per category. You get a notification when you're close.",
                 style = MaterialTheme.typography.bodySmall, color = t.ink2)
             TextButton(onClick = onEdit, contentPadding = PaddingValues(0.dp)) { Text("Set a budget", color = t.accent) }
             return@Panel
@@ -487,11 +486,11 @@ internal fun BudgetPanel(lines: List<BudgetLine>, onEdit: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (b.category != null) { Swatch(paintFor(b.category)); Spacer(Modifier.width(8.dp)) }
                 Text(b.category ?: "Whole month", style = MaterialTheme.typography.titleSmall, color = t.ink, modifier = Modifier.weight(1f))
-                Text("${rupees(b.spentPaise)} / ${rupees(b.limitPaise)}", style = AmountStyle, color = if (b.share >= 1) t.warn else t.ink)
+                Text("${rupees(b.spentPaise)} / ${rupees(b.limitPaise)}", style = AmountStyle, color = if (b.share >= 1) t.overInk else t.ink)
             }
             Gap(6.dp)
             Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(t.raised)) {
-                Box(Modifier.fillMaxWidth(b.share.toFloat().coerceIn(0f, 1f)).fillMaxHeight().clip(CircleShape).background(if (b.share >= 0.8 || b.overPace) t.warn else t.accent))
+                Box(Modifier.fillMaxWidth(b.share.toFloat().coerceIn(0f, 1f)).fillMaxHeight().clip(CircleShape).background(if (b.share >= 1) t.over else if (b.share >= 0.8 || b.overPace) t.near else t.accent))
             }
             Text(
                 when {
@@ -500,7 +499,7 @@ internal fun BudgetPanel(lines: List<BudgetLine>, onEdit: () -> Unit) {
                     b.share >= 0.8 -> "${rupees(b.limitPaise - b.spentPaise)} left · ${(b.share * 100).toInt()}% used"
                     else -> "${rupees(b.limitPaise - b.spentPaise)} left · on track"
                 },
-                style = MaterialTheme.typography.labelMedium, color = if (b.overPace || b.share >= 0.8) t.warn else t.ink2, modifier = Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = if (b.share >= 1) t.overInk else if (b.overPace || b.share >= 0.8) t.nearInk else t.ink2, modifier = Modifier.padding(top = 4.dp),
             )
         }
     }
@@ -510,7 +509,7 @@ internal fun BudgetPanel(lines: List<BudgetLine>, onEdit: () -> Unit) {
 internal fun BudgetSheet(plan: Plan, used: List<String>, onDismiss: () -> Unit, onSave: (Long?, Map<String, Long?>) -> Unit) {
     val t = LocalTones.current
     var total by remember { mutableStateOf(rupeesField(plan.budgetTotal)) }
-    val cats = (used + plan.budgetByCategory.keys).distinct().filter { it in CATEGORIES }
+    val cats = (used + plan.budgetByCategory.keys).distinct().filter { it in CATEGORIES || it in plan.budgetByCategory }
     val values = remember { mutableStateListOf(*cats.map { rupeesField(plan.budgetByCategory[it]) }.toTypedArray()) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -569,12 +568,12 @@ internal fun YearPanel(snap: Snapshot) {
     val cycles = remember(snap) { Ledger.cycles(snap.today, snap.txns, 12).reversed() }
     val first = remember(snap) { snap.txns.minOfOrNull { it.day } }
     val shown = cycles.filter { first != null && it.endInclusive >= first }
-    val totals = remember(snap) { shown.map { r -> snap.txns.filter { it.day in r }.sumOf(Ledger::monthAmount) } }
+    val totals = remember(snap) { shown.map { r -> snap.txns.filter { it.day in r }.sumOf(com.girish.expensetracker.core.SpendView::mine) } }
     val byCat = remember(snap) {
-        if (shown.isEmpty()) emptyList() else Ledger.byCategoryIn(snap.txns, shown.first().start..snap.today).filterValues { it > 0 }.toList().sortedByDescending { it.second }.take(6)
+        if (shown.isEmpty()) emptyList() else Ledger.byCategoryIn(snap.txns, shown.first().start..snap.today).filter { (c, v) -> v > 0 && c !in NOT_MINE }.toList().sortedByDescending { it.second }.take(6)
     }
     Panel {
-        PanelHeader("Last 12 months", if (shown.isEmpty()) null else "${shown.size} with data")
+        PanelHeader("Last 12 months", if (shown.isEmpty()) null else "own spend")
         if (shown.size < 2) {
             Text("Year view fills in as months pass. Importing a bank statement adds older months.", style = MaterialTheme.typography.bodySmall, color = t.ink2)
             return@Panel
@@ -788,13 +787,13 @@ internal fun SearchScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () ->
         snap.rows.filter { r ->
             val x = r.txn
             (category == null || x.category == category) && (source == null || x.parsed.source == source) &&
-                (query.isBlank() || listOfNotNull(x.parsed.counterparty, x.category, sourceLabel(x.parsed.source), r.rawBody).any { it.contains(query.trim(), ignoreCase = true) } ||
+                (query.isBlank() || listOfNotNull(x.parsed.counterparty, x.category, sourceLabel(x.parsed.source), r.rawBody, snap.tagOf(r)).any { it.contains(query.trim(), ignoreCase = true) } ||
                     parseRupees(query)?.let { it == x.amountPaise || it / 100 == x.amountPaise / 100 } == true)
         }.sortedByDescending { it.txn.receivedAt }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Row(Modifier.padding(top = 16.dp)) { RoundIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack) } }
-        item { ScreenTitle("Search", "Payee, category, card, amount or SMS text") }
+        item { ScreenTitle("Search") }
         item {
             Row(
                 Modifier.fillMaxWidth().clip(CircleShape).background(t.panel).border(1.dp, t.hairline, CircleShape).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -803,7 +802,7 @@ internal fun SearchScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () ->
                 Icon(Icons.Outlined.Search, contentDescription = null, tint = t.ink3, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("Swiggy, 499, HDFC…", style = MaterialTheme.typography.bodyMedium, color = t.ink3)
+                    if (query.isEmpty()) Text("Shop, tag, amount or card", style = MaterialTheme.typography.bodyMedium, color = t.ink3)
                     BasicTextField(query, { query = it }, singleLine = true, cursorBrush = SolidColor(t.accent), textStyle = MaterialTheme.typography.bodyMedium.copy(color = t.ink), modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -825,7 +824,7 @@ internal fun SearchScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () ->
         item {
             Panel(padding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 6.dp)) {
                 if (hits.isEmpty()) Text("Nothing matches.", style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(vertical = 12.dp))
-                hits.take(200).forEachIndexed { k, r -> if (k > 0) Hairline(); Column { Text(r.txn.day.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)).uppercase(), style = DataLabel, color = t.ink3, modifier = Modifier.padding(top = 10.dp)); TxnRow(r, isNew(r), onRow) } }
+                hits.take(200).forEachIndexed { k, r -> if (k > 0) Hairline(); Column { if (k == 0 || hits[k - 1].txn.day != r.txn.day) Text(r.txn.day.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)).uppercase(), style = DataLabel, color = t.ink3, modifier = Modifier.padding(top = 10.dp)); TxnRow(r, isNew(r), onRow) } }
             }
         }
     }
@@ -833,25 +832,17 @@ internal fun SearchScreen(snap: Snapshot, isNew: (Row) -> Boolean, onBack: () ->
 
 // ---------------------------------------------------------------- backup password, statement import
 
+/** Before a debug bundle is made: what is in it, and that it is not encrypted. */
 @Composable
-internal fun PasswordSheet(restoring: Boolean, onDismiss: () -> Unit, onDone: (CharArray) -> Unit) {
+internal fun DebugBundleSheet(onDismiss: () -> Unit, onSave: () -> Unit, onShare: () -> Unit) {
     val t = LocalTones.current
-    var pw by remember { mutableStateOf("") }
-    var again by remember { mutableStateOf("") }
-    val ok = pw.length >= 6 && (restoring || pw == again)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = t.panel) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(if (restoring) "Restore backup" else "Back up", style = MaterialTheme.typography.headlineSmall, color = t.ink)
-            Text(
-                if (restoring) "Everything in the app is replaced by the backup." else "The file is encrypted with this password. Without it the backup can't be opened, by anyone, including you.",
-                style = MaterialTheme.typography.bodyMedium, color = t.ink2,
-            )
-            OutlinedTextField(pw, { pw = it }, label = { Text("Password (6+ characters)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth())
-            if (!restoring) OutlinedTextField(again, { again = it }, label = { Text("Same password again") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), colors = fieldColors(), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth(),
-                isError = again.isNotEmpty() && again != pw)
-            PrimaryButton(if (restoring) "Choose backup file" else "Choose where to save", { onDone(pw.toCharArray()) }, enabled = ok)
+            Text("This file is not encrypted", style = MaterialTheme.typography.headlineSmall, color = t.ink)
+            Text("It holds your payments, bank SMS and last statements. Give it only to someone you trust, and delete it after.",
+                style = MaterialTheme.typography.bodyLarge, color = t.ink2)
+            PrimaryButton("Save to Downloads", onSave)
+            SecondaryButton("Share it", onShare, Modifier.fillMaxWidth())
         }
     }
 }

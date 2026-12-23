@@ -22,6 +22,8 @@ internal class AppLock(private val activity: ComponentActivity) {
 
     val enabled = mutableStateOf(prefs.getBoolean(KEY, false))
     val locked = mutableStateOf(enabled.value)
+    /** With the lock on, screenshots are blocked unless the owner allows them. */
+    val screenshots = mutableStateOf(prefs.getBoolean(KEY_SCREENSHOTS, false))
 
     fun onStop() {
         hiddenAt = SystemClock.elapsedRealtime()
@@ -46,14 +48,20 @@ internal class AppLock(private val activity: ComponentActivity) {
         prompt("Unlock Spend") { locked.value = false }
     }
 
-    /** Turning it on asks once, so the owner knows their fingerprint/PIN works before being locked out. */
+    /** Turning it on asks once, so the owner knows their fingerprint/PIN works; turning it off asks too, so nobody holding the open phone can. */
     fun setEnabled(on: Boolean) {
-        if (!on) return save(false)
+        if (!on) return if (activity.getSystemService(KeyguardManager::class.java).isDeviceSecure) prompt("Turn off app lock") { save(false) } else save(false)
         if (!activity.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
             Toast.makeText(activity, "Set a screen lock (PIN, pattern or fingerprint) in phone settings first", Toast.LENGTH_LONG).show()
             return
         }
         prompt("Turn on app lock") { save(true) }
+    }
+
+    fun allowScreenshots(on: Boolean) {
+        prefs.edit().putBoolean(KEY_SCREENSHOTS, on).apply()
+        screenshots.value = on
+        hideFromRecents(enabled.value)
     }
 
     private fun save(on: Boolean) {
@@ -65,15 +73,18 @@ internal class AppLock(private val activity: ComponentActivity) {
     /** With the lock on, the recent-apps preview doesn't show your spending either. */
     private fun hideFromRecents(on: Boolean) {
         if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(!on)
-        // With the lock on, screenshots and screen recording show nothing either.
-        if (on) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // With the lock on, screenshots and screen recording show nothing either, unless the owner allowed them.
+        if (on && !screenshots.value) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         else activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
-    /** Never crash or strand the owner: if the system prompt can't open, the app opens unlocked. */
+    /**
+     * If the combined prompt can't open, the phone PIN alone is asked for. A failure never unlocks: the app stays on the
+     * lock screen, where Unlock tries again (a phone with no screen lock at all is handled in [unlock]).
+     */
     private fun prompt(title: String, onSuccess: () -> Unit) {
-        runCatching { show(title, onSuccess) }.onFailure {
-            locked.value = false
+        runCatching { show(title, onSuccess) }.recoverCatching { showing = null; show(title, onSuccess, pinOnly = true) }.onFailure {
+            showing = null
             Toast.makeText(activity, "Couldn't show the unlock prompt", Toast.LENGTH_SHORT).show()
         }
     }
@@ -99,13 +110,13 @@ internal class AppLock(private val activity: ComponentActivity) {
                 // Unlock button never looks dead; tapping it again opens a fresh prompt.
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
                     showing = null
-                    // No fingerprint or face enrolled (some phones then refuse the combined prompt): ask for the PIN alone.
-                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS && !pinOnly) {
-                        show(title, onSuccess, pinOnly = true)
+                    // No fingerprint or face enrolled, or the sensor is busy or missing: ask for the phone PIN alone.
+                    if (errorCode in useThePin && !pinOnly) {
+                        runCatching { show(title, onSuccess, pinOnly = true) }.onFailure { showing = null }
                         return
                     }
-                    // The phone can't ask at all (screen lock removed, sensor unavailable): never strand the owner.
-                    if (errorCode in cannotAsk) {
+                    // The screen lock itself was removed: there is nothing left to unlock with.
+                    if (errorCode == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL && !activity.getSystemService(KeyguardManager::class.java).isDeviceSecure) {
                         locked.value = false
                         save(false)
                         Toast.makeText(activity, "App lock turned off: this phone has no screen lock to unlock with", Toast.LENGTH_LONG).show()
@@ -119,12 +130,13 @@ internal class AppLock(private val activity: ComponentActivity) {
     }
 
     private companion object {
-        val cannotAsk = setOf(
-            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
+        val useThePin = setOf(
+            BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
             BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
             BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE,
         )
         const val KEY = "lock"
+        const val KEY_SCREENSHOTS = "lock_screenshots"
         const val GRACE_MS = 30_000L
     }
 }

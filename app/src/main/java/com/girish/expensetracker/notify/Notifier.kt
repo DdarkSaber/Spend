@@ -18,7 +18,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * The one persistent notification: "Today ₹X · Month ₹Y", nothing else.
+ * The one persistent notification: "Today ₹X · Month ₹Y". What is left this month shows only when it is pulled open.
  * Building it never touches the database: it shows the last computed text from a tiny cache, and [refresh]
  * recomputes off the main thread. That keeps service start (boot, app open) instant whatever the inbox size.
  */
@@ -28,6 +28,7 @@ object Notifier {
     const val ID = 1
     private const val PREFS = "notifier"
     private const val KEY_TITLE = "title"
+    private const val KEY_MORE = "more"
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -42,9 +43,9 @@ object Notifier {
 
     /** Cheap: uses the cached text (or a neutral placeholder before the first computation). Safe on the main thread. */
     fun cached(context: Context): Notification =
-        build(context, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TITLE, null) ?: "Spend · updating…")
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).let { build(context, it.getString(KEY_TITLE, null) ?: "Spend · updating…", it.getString(KEY_MORE, null)) }
 
-    private fun build(context: Context, title: String): Notification {
+    private fun build(context: Context, title: String, more: String?): Notification {
         ensureChannel(context)
         val open = PendingIntent.getActivity(
             context, 0,
@@ -53,7 +54,14 @@ object Notifier {
         )
         return Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_spend)
-            .setContentTitle(title)
+            .apply {
+                // One line on a normal phone. With little room, the month goes on a line of its own instead of being cut.
+                val split = com.girish.expensetracker.ui.tightWidth(context.resources.configuration) && " · " in title
+                val month = title.substringAfter(" · ")
+                setContentTitle(if (split) title.substringBefore(" · ") else title)
+                if (split) setContentText(month)
+                if (more != null) setStyle(Notification.BigTextStyle().bigText(if (split) "$month\n$more" else more))
+            }
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -71,11 +79,18 @@ object Notifier {
         val repo = (context.applicationContext as SpendApp).repo
         val snap = repo.snapshot(days = 40)
         val title = "Today ${plainRupees(snap.todayTotal)} · Month ${plainRupees(snap.monthTotal)}"
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TITLE, title).apply()
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val before = prefs.getString(KEY_MORE, null)
+        prefs.edit().putString(KEY_TITLE, title).apply()
         val nm = context.getSystemService(NotificationManager::class.java)
-        if (nm.areNotificationsEnabled()) nm.notify(ID, build(context, title))
+        if (nm.areNotificationsEnabled()) nm.notify(ID, build(context, title, before))
         SpendWidget.update(context, snap.todayTotal, snap.monthTotal)
         postAlerts(context, repo, snap)
+        // The usual month needs the whole history, which is slower: the two main numbers are already up by now.
+        val more = runCatching { repo.snapshot().left?.let { com.girish.expensetracker.ui.leftLine(it, ::plainRupees) } }.getOrDefault(before)
+        if (more == before) return
+        prefs.edit().putString(KEY_MORE, more).apply()
+        if (nm.areNotificationsEnabled()) nm.notify(ID, build(context, title, more))
     }
 
     // ---------------------------------------------------------------- alerts

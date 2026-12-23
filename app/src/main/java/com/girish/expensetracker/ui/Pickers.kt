@@ -9,10 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.girish.expensetracker.core.StatementCsv
 import com.girish.expensetracker.data.AutoBackup
 import com.girish.expensetracker.data.Backup
-import java.time.LocalDate
+import com.girish.expensetracker.data.BackupKey
 
 /**
  * Android's own pickers (contacts, files). The app needs no storage or contacts permission: the owner picks one
@@ -22,11 +21,10 @@ internal class Pickers(
     val pickContact: () -> Unit,
     val contactName: () -> String?,
     val contactUsed: () -> Unit,
-    /** Ask where to save, then write a backup encrypted with [CharArray]. */
-    val saveBackup: (CharArray) -> Unit,
-    val restoreBackup: (CharArray) -> Unit,
-    /** Ask for a file once, remember it, and back up there every week. */
-    val startAutoBackup: (CharArray) -> Unit,
+    /** Pick a backup; the sheet that opens asks for a password or code only if the file needs one. */
+    val restoreBackup: () -> Unit,
+    /** Ask for a file once, remember it, and back up there every night. */
+    val startAutoBackup: () -> Unit,
     val openCsv: () -> Unit,
     /** Pick the one-time history file (.jsonl) and import it. */
     val openArchive: () -> Unit,
@@ -36,11 +34,6 @@ internal class Pickers(
 @Composable
 internal fun rememberPickers(ctl: AppController): Pickers {
     var contact by remember { mutableStateOf<String?>(null) }
-    var password by remember { mutableStateOf<CharArray?>(null) }
-
-    // The password waits here between the password sheet and the system picker, then is wiped.
-    fun takePassword(): CharArray? = password.also { password = null }
-
     val contactLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickContact()) { uri: Uri? ->
         if (uri != null) ctl.load({
             runCatching {
@@ -49,36 +42,23 @@ internal fun rememberPickers(ctl: AppController): Pickers {
             }.getOrNull()
         }) { contact = it }
     }
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val pw = takePassword() ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult pw.fill(' ')
-        ctl.act {
-            val msg = runCatching { ctl.context.contentResolver.openOutputStream(uri)!!.use { Backup.write(store, pw, it) }; "Backup saved. Keep the password safe." }
-                .getOrElse { "Couldn't save the backup: ${it.message}" }
-            pw.fill(' ')
-            msg
-        }
-    }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val pw = takePassword() ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult pw.fill(' ')
-        ctl.act {
-            val msg = runCatching { ctl.context.contentResolver.openInputStream(uri)!!.use { Backup.read(store, pw, it) }; "Backup restored" }
-                .getOrElse { if (it is Backup.WrongPassword) "Wrong password, or not a Spend backup" else "Couldn't restore: ${it.message}" }
-            pw.fill(' ')
-            msg
+        if (uri == null) return@rememberLauncherForActivityResult
+        ctl.load({ runCatching { ctl.context.contentResolver.openInputStream(uri)!!.use { it.readBytes() } } }) { r ->
+            val file = r.getOrElse { ctl.say("Couldn't open that file: ${it.message}"); return@load }
+            when (val lock = Backup.lockOf(file)) {
+                Backup.Lock.NOT_A_BACKUP -> ctl.say("That isn't a Spend backup")
+                else -> ctl.sheet = Sheet.Restore(uri, file, lock, keyHere = lock == Backup.Lock.KEY && BackupKey.find(ctl.context, Backup.keyId(file)) != null)
+            }
         }
     }
     val autoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val pw = takePassword() ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult pw.fill(' ')
-        ctl.act {
-            val msg = AutoBackup.enable(ctl.context, store, uri, pw).fold(
-                { "Automatic backup on: saved now, then every week" },
-                { "Couldn't set up automatic backup: ${it.message}" },
+        if (uri == null) return@rememberLauncherForActivityResult
+        ctl.act(then = { AutoBackup.state(ctl.context).let { if (it.on) ctl.sheet = Sheet.RecoveryCode } }) {
+            AutoBackup.enable(ctl.context, store, uri).fold(
+                { "Saved to the file now, then every night" },
+                { if (it is AutoBackup.HoldsBackup) it.message else "Couldn't save to that file: ${it.message}" },
             )
-            pw.fill(' ')
-            msg
         }
     }
     // A statement: PDF (password asked when it has one), CSV, or Spend's own Export CSV (restores the ledger).
@@ -124,9 +104,8 @@ internal fun rememberPickers(ctl: AppController): Pickers {
             pickContact = { contactLauncher.launch(null) },
             contactName = { contact },
             contactUsed = { contact = null },
-            saveBackup = { pw -> password = pw; saveLauncher.launch("spend-backup-${LocalDate.now()}.spendbackup") },
-            restoreBackup = { pw -> password = pw; restoreLauncher.launch(arrayOf("*/*")) },
-            startAutoBackup = { pw -> password = pw; autoLauncher.launch("spend-auto-backup.spendbackup") },
+            restoreBackup = { restoreLauncher.launch(arrayOf("*/*")) },
+            startAutoBackup = { autoLauncher.launch("spend-auto-backup.spendbackup") },
             openCsv = { csvLauncher.launch(arrayOf("application/pdf", "text/*", "application/vnd.ms-excel", "application/octet-stream")) },
             openArchive = { archiveLauncher.launch(arrayOf("*/*")) },
             matchContacts = { contactsPermission.launch(android.Manifest.permission.READ_CONTACTS) },

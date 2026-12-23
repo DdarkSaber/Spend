@@ -61,7 +61,9 @@ internal fun MonthScreen(
     onRent: (com.girish.expensetracker.core.RentCandidate, Boolean) -> Unit = { _, _ -> },
     onSalary: (java.time.LocalDate) -> Unit = {},
     onShop: (String) -> Unit = {},
+    onLeft: () -> Unit = {},
     onCards: () -> Unit = {},
+    onLook: (Look) -> Unit = {},
     onRow: (Row) -> Unit,
 ) {
     val t = LocalTones.current
@@ -99,19 +101,19 @@ internal fun MonthScreen(
         if (view == MonthPage.BLOCKS) {
             item { ScreenTitle("Month", range.start.format(monthYearLong)) }
             item { MonthSwitcher(range, running, canBack = monthIndex < months.lastIndex, onBack = { showMonth(monthIndex + 1) }, onNext = { showMonth(monthIndex - 1) }) }
-            val six = months.take(6).reversed().map { m -> m.start to snap.txns.filter { it.day in m }.sumOf(Ledger::ownAmount) }
-            monthBlocks(snap, report, six, onOpen = { view = it }, onCards = onCards)
+            val six = months.take(6).reversed().map { m -> m.start to snap.txns.filter { it.day in m }.sumOf(com.girish.expensetracker.core.SpendView::mine) }
+            monthBlocks(snap, report, six, onOpen = { view = it }, onCards = onCards, onCategory = { onLook(Look(range.start.year, range.start.monthValue, category = it)) })
         } else item {
             val titles = mapOf(MonthPage.SPEND to "Your spend", MonthPage.TRENDS to "Trends", MonthPage.REGULAR to "Regular payments",
                 MonthPage.FAMILY to "Family", MonthPage.WEALTH to "Saved & invested")
             PageBack(titles[view].orEmpty(), range.start.format(monthYearLong), onBack = { view = MonthPage.BLOCKS })
         }
-        if (view == MonthPage.FAMILY) familyPage(snap, range, isNew, onRow)
+        if (view == MonthPage.FAMILY) familyPage(snap, range, onLook)
         if (view == MonthPage.WEALTH) wealthPage(snap, report, isNew, onRow)
         if (view == 0) {
             item { MonthSalaries(snap, range, onSalary) }
             if (running) {
-                item { ForecastPanel(snap.forecast) }
+                item { ForecastPanel(snap.forecast, onLeft) }
                 item { BudgetPanel(snap.budgets, onBudgets) }
                 snap.rentCandidates.forEach { c -> item { RentCard(c, onMark = { onRent(c, true) }, onDismiss = { onRent(c, false) }) } }
                 if (snap.rows.isNotEmpty()) item { PaceChart(snap) }
@@ -140,6 +142,7 @@ internal fun MonthScreen(
                         )
                     } else Text("All of it is your own spend this month", style = MaterialTheme.typography.bodySmall, color = t.ink2)
                     DonutChart(ring, total, selected) { selected = it }
+                    val paints = remember(ring) { chartPaints(ring.map { it.first }) }
                     if (slices.isEmpty()) Text(if (running) "Nothing spent yet this month." else "Nothing spent in this month.", style = MaterialTheme.typography.bodyMedium, color = t.ink2)
                     slices.forEachIndexed { k, (cat, amt) ->
                         if (k > 0) Hairline()
@@ -147,7 +150,7 @@ internal fun MonthScreen(
                         val dim = selected != null && selected != ringKey
                         Column(Modifier.clickable { openCat = if (openCat == cat) null else cat; selected = if (selected == ringKey) null else ringKey }.padding(vertical = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Swatch(paintFor(cat).copy(alpha = if (dim) 0.3f else 1f))
+                                Swatch((paints[cat] ?: OtherPaint).copy(alpha = if (dim) 0.3f else 1f))
                                 Spacer(Modifier.width(10.dp))
                                 Text(cat, style = MaterialTheme.typography.titleSmall, color = if (dim) t.ink3 else t.ink, modifier = Modifier.weight(1f))
                                 Text(rupees(amt), style = AmountStyle, color = if (dim) t.ink3 else t.ink)
@@ -156,7 +159,7 @@ internal fun MonthScreen(
                                 Box(Modifier.weight(1f).height(6.dp).clip(CircleShape).background(t.raised)) {
                                     Box(
                                         Modifier.fillMaxWidth(amt.toFloat() / gross.coerceAtLeast(1)).fillMaxHeight().clip(CircleShape)
-                                            .background(paintFor(cat).copy(alpha = if (dim) 0.3f else 1f)),
+                                            .background((paints[cat] ?: OtherPaint).copy(alpha = if (dim) 0.3f else 1f)),
                                     )
                                 }
                                 Spacer(Modifier.width(12.dp))
@@ -179,6 +182,7 @@ internal fun MonthScreen(
                             }
                             AnimatedVisibility(openCat == cat, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                                 Column(Modifier.padding(top = 6.dp)) {
+                                    if (cat !in NOT_MINE) ShopLink("$cat over the year", null) { onLook(Look(range.start.year, category = cat)) }
                                     // The category's biggest shops this month, each opening its shop screen.
                                     shops.mapNotNull { s -> s.txns.filter { x -> x.category == cat && x.day in range }.sumOf(Ledger::monthAmount).takeIf { it > 0 }?.let { s to it } }
                                         .sortedByDescending { it.second }.take(3)
@@ -295,52 +299,10 @@ private fun MonthSwitcher(range: ClosedRange<java.time.LocalDate>, running: Bool
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 (if (running) "This month · " else "") + cycleMonth(range.start) + " " + range.endInclusive.year,
-                style = MaterialTheme.typography.titleSmall, color = if (running) t.ink else t.accent,
+                style = MaterialTheme.typography.titleSmall, color = if (running) t.ink else t.accent, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
             Text("${range.start.format(dayMonth)} – ${range.endInclusive.format(dayMonth)}", style = DataLabel, color = t.ink3)
         }
         RoundIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Later month", { if (!running) onNext() }, size = 38.dp)
-    }
-}
-
-/**
- * One month at a glance, the same six tiles for every month: spent (vs the month before), salary, what's left or
- * saved, per day, the biggest day and the number of payments. The running month says "left"; past months "saved".
- */
-@Composable
-private fun MonthSummary(r: com.girish.expensetracker.core.MonthReport, running: Boolean, onPlace: (String) -> Unit = {}) {
-    val t = LocalTones.current
-    // Own spend only: money to family and investments have their own tiles, so a transfer home is never "spent".
-    val diff = r.own - r.ownBefore
-    val hasIn = r.moneyIn > 0
-    StatGrid(
-        listOf(
-            Stat("Your spend", rupees(r.own), sub = if (r.ownBefore > 0) "vs ${rupees(r.ownBefore)} before" else null,
-                up = if (r.ownBefore > 0) diff > 0 else null, highlight = true),
-            Stat("Money in", if (hasIn) rupees(r.moneyIn) else "–", sub = r.salaryDay?.let { "salary ${it.format(dayMonth)}" } ?: if (hasIn) "income" else "none this month"),
-            if (hasIn) Stat(if (running) "Left" else "Saved", rupees(r.saved), sub = "${(r.saved * 100 / r.moneyIn).toInt()}% of money in")
-            else Stat(if (running) "Left" else "Saved", "–", sub = "needs money in"),
-            Stat("Per day", rupees(r.perDay), sub = "your spend, ${count(r.days, "day")}"),
-            Stat("Family", if (r.family > 0) rupees(r.family) else "–", sub = "sent home, add-on cards"),
-            Stat("Invested", if (r.invested > 0) rupees(r.invested) else "–", sub = "SIPs, lump sums"),
-        ),
-    )
-    r.largestPurchase?.let { lp ->
-        Text("Largest purchase: ${rupees(Ledger.ownAmount(lp))}" + (lp.parsed.counterparty?.let { " at $it" } ?: "") + " · ${lp.day.format(dayMonth)}",
-            style = MaterialTheme.typography.bodyMedium, color = t.ink2, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
-    }
-    if (r.topPlaces.isNotEmpty()) {
-        Gap(4.dp)
-        Panel(padding = PaddingValues(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp)) {
-            PanelHeader("Where it went most")
-            r.topPlaces.forEachIndexed { k, (name, amt) ->
-                if (k > 0) Hairline()
-                Row(Modifier.fillMaxWidth().clickable { onPlace(name) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${k + 1}", style = DataLabel, color = t.ink3, modifier = Modifier.width(22.dp))
-                    Text(name, style = MaterialTheme.typography.bodyMedium, color = t.ink, modifier = Modifier.weight(1f), maxLines = 1)
-                    Text(rupees(amt), style = AmountStyle, color = t.ink)
-                }
-            }
-        }
     }
 }

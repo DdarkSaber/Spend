@@ -4,6 +4,7 @@ import com.girish.expensetracker.core.Source
 import com.girish.expensetracker.core.SourceType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -69,9 +70,9 @@ fun plainCompact(paise: Long): String {
     val r = abs(paise) / 100.0
     val s = when {
         r < 1000 -> r.roundToLong().toString()
-        r < 10_000 -> String.format("%.1fk", r / 1000).replace(".0k", "k")
+        r < 10_000 -> String.format(Locale.ENGLISH, "%.1fk", r / 1000).replace(".0k", "k")
         r < 1_00_000 -> "${(r / 1000).roundToLong()}k"
-        else -> String.format("%.1fL", r / 1_00_000).replace(".0L", "L")
+        else -> String.format(Locale.ENGLISH, "%.1fL", r / 1_00_000).replace(".0L", "L")
     }
     return if (paise < 0) "−$s" else s
 }
